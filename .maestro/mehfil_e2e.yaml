@@ -1,0 +1,151 @@
+appId: com.aistudio.mehfil.krmfxq
+---
+# 1. Launch app cleanly with permissions granted
+- launchApp:
+    clearState: true
+    permissions:
+      all: allow
+
+# 2. Assert login gate is visible and sign in via env variables
+- extendedWaitUntil:
+    visible:
+      id: "login_username_input"
+    timeout: 20000
+- assertVisible: "Mehfil"
+- assertVisible: "Enter Mehfil"
+- assertVisible:
+    id: "login_submit_button"
+
+- tapOn:
+    id: "login_username_input"
+- inputText: "${MEHFIL_USER}"
+- tapOn:
+    id: "login_password_input"
+- inputText: "${MEHFIL_PASS}"
+- hideKeyboard
+- tapOn:
+    id: "login_submit_button"
+
+# 3. Verify Home sections: New Releases, Trending Albums, and Top Charts
+- extendedWaitUntil:
+    visible: "New Releases"
+    timeout: 30000
+- assertVisible: "New Releases"
+
+- scrollUntilVisible:
+    element: "Trending Albums"
+    direction: DOWN
+    timeout: 15000
+- assertVisible: "Trending Albums"
+
+- scrollUntilVisible:
+    element: "Top Charts"
+    direction: DOWN
+    timeout: 15000
+- assertVisible: "Top Charts"
+
+# 4. Open Search tab, search for "dhurandhar", and verify results appear
+- tapOn:
+    id: "nav_tab_search"
+- extendedWaitUntil:
+    visible:
+      id: "search_input"
+    timeout: 10000
+- tapOn:
+    id: "search_input"
+- inputText: "dhurandhar"
+- pressKey: Enter
+- hideKeyboard
+
+- extendedWaitUntil:
+    visible: "Songs"
+    timeout: 25000
+- assertVisible: "Songs"
+
+# 5. Play a track, verify Mini-Player dock appears, and open full-screen Now Playing
+- scrollUntilVisible:
+    element:
+      id: "search_song_0"
+    direction: DOWN
+    timeout: 10000
+- tapOn:
+    id: "search_song_0"
+
+- extendedWaitUntil:
+    visible:
+      id: "mini_player_dock"
+    timeout: 20000
+- assertVisible:
+    id: "mini_player_dock"
+
+- tapOn:
+    id: "mini_player_dock"
+- extendedWaitUntil:
+    visible:
+      id: "now_playing_collapse"
+    timeout: 10000
+- assertVisible: "NOW PLAYING"
+
+# 6. Toggle Like, switch to Lyrics and Queue tabs, and verify both render cleanly
+- tapOn:
+    id: "now_playing_like_button"
+
+- tapOn:
+    id: "now_playing_tab_lyrics"
+- assertVisible:
+    id: "now_playing_collapse"
+- assertVisible: "Lyrics"
+
+- tapOn:
+    id: "now_playing_tab_queue"
+- assertVisible:
+    id: "now_playing_collapse"
+- assertVisible: "Queue"
+
+# 7. Collapse Now Playing, open Library, and verify liked track under Liked Songs
+- tapOn:
+    id: "now_playing_collapse"
+- extendedWaitUntil:
+    visible:
+      id: "nav_tab_library"
+    timeout: 10000
+- tapOn:
+    id: "nav_tab_library"
+
+- extendedWaitUntil:
+    visible: "Your Library"
+    timeout: 10000
+- assertVisible: "Liked Songs"
+- assertNotVisible: "No Liked Songs yet"
+- assertVisible: "Play All.*"
+
+# 8. Open Settings, switch accent color to Blue, and verify app stays responsive
+- tapOn:
+    id: "nav_tab_home"
+- extendedWaitUntil:
+    visible:
+      id: "home_avatar_button"
+    timeout: 10000
+- tapOn:
+    id: "home_avatar_button"
+
+- extendedWaitUntil:
+    visible: "Settings"
+    timeout: 10000
+- tapOn: "Settings"
+
+- extendedWaitUntil:
+    visible: "Default Accent Theme"
+    timeout: 10000
+- assertVisible: "Default Accent Theme"
+- tapOn:
+    id: "accent_preset_blue"
+- assertVisible: "Save"
+- tapOn: "Save"
+
+- extendedWaitUntil:
+    visible:
+      id: "nav_tab_home"
+    timeout: 10000
+- assertVisible:
+    id: "nav_tab_home"

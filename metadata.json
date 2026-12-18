@@ -1,0 +1,6 @@
+{
+  "name": "Mehfil",
+  "description": "Song-adaptive music streaming, mood radio, live stations, synced lyrics, and offline-first favorites for Mehfil FM.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -101,8 +101,9 @@ fun SearchScreen(
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onCardClick: (MediaCardItem) -> Unit,
-    nativeOnly: Boolean = false,
+    nativeOnly: Boolean = true,
     onToggleNativeOnly: () -> Unit = {},
+    onSetNativeOnly: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSongPalette.current
@@ -202,10 +203,15 @@ fun SearchScreen(
                 )
             }
             items(searchFilterTabs) { label ->
-                val selected = selectedFilter == label
+                val selected = selectedFilter == label && !(label == "All" && nativeOnly)
                 FilterChip(
                     selected = selected,
-                    onClick = { selectedFilter = label },
+                    onClick = {
+                        selectedFilter = label
+                        if (label == "All") {
+                            onSetNativeOnly(false)
+                        }
+                    },
                     label = {
                         Text(
                             text = label,
@@ -440,7 +446,7 @@ fun SearchScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = 4.dp,
-                bottom = bottomPadding.calculateBottomPadding() + 28.dp
+                bottom = (bottomPadding.calculateBottomPadding() + 28.dp).coerceAtLeast(140.dp)
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

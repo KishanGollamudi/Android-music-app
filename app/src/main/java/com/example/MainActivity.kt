@@ -313,7 +313,8 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
                                 onCardClick = { viewModel.openCard(it) },
                                 nativeOnly = nativeOnlyFilter,
-                                onToggleNativeOnly = { viewModel.toggleNativeOnlyFilter() }
+                                onToggleNativeOnly = { viewModel.toggleNativeOnlyFilter() },
+                                onSetNativeOnly = { viewModel.setNativeOnlyFilter(it) }
                             )
                             NavTab.LIBRARY -> LibraryScreen(
                                 likedTracks = likedTracks,

@@ -16,6 +16,7 @@ import com.example.data.model.Track
 import com.example.data.model.UserSession
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.SongPalette
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -25,6 +26,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -109,7 +112,7 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
     private val _searchError = MutableStateFlow<String?>(null)
     val searchError: StateFlow<String?> = _searchError.asStateFlow()
 
-    private val _nativeOnlyFilter = MutableStateFlow(false)
+    private val _nativeOnlyFilter = MutableStateFlow(true)
     val nativeOnlyFilter: StateFlow<Boolean> = _nativeOnlyFilter.asStateFlow()
 
     private val _detailCollection = MutableStateFlow<DetailCollection?>(null)
@@ -129,11 +132,13 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
     private var searchJob: Job? = null
     private var homeJob: Job? = null
+    private var lastExecutedQuery: String = ""
 
     init {
         observeUnauthorizedEvents()
         bootstrap()
         observeDynamicPalette()
+        observeSearchQuery()
     }
 
     private fun observeUnauthorizedEvents() {
@@ -300,26 +305,50 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    @OptIn(FlowPreview::class)
+    private fun observeSearchQuery() {
+        viewModelScope.launch {
+            _searchQuery
+                .map { it.trim() }
+                .debounce(350L)
+                .distinctUntilChanged()
+                .collect { trimmed ->
+                    if (trimmed.isBlank()) {
+                        lastExecutedQuery = ""
+                        searchJob?.cancel()
+                        _searchResults.value = SearchResults()
+                        _searchError.value = null
+                        _isSearching.value = false
+                    } else if (trimmed != lastExecutedQuery) {
+                        lastExecutedQuery = trimmed
+                        searchJob?.cancel()
+                        searchJob = launch { executeSearch(trimmed) }
+                    }
+                }
+        }
+    }
+
     fun onSearchQueryChange(newQuery: String) {
         _searchQuery.value = newQuery
-        searchJob?.cancel()
         if (newQuery.isBlank()) {
+            lastExecutedQuery = ""
+            searchJob?.cancel()
             _searchResults.value = SearchResults()
             _searchError.value = null
             _isSearching.value = false
-            return
-        }
-        searchJob = viewModelScope.launch {
-            delay(360L)
-            executeSearch(newQuery)
         }
     }
 
     fun submitSearch(query: String) {
         _searchQuery.value = query
+        val trimmed = query.trim()
         searchJob?.cancel()
-        if (query.isBlank()) return
-        searchJob = viewModelScope.launch { executeSearch(query) }
+        if (trimmed.isBlank()) {
+            lastExecutedQuery = ""
+            return
+        }
+        lastExecutedQuery = trimmed
+        searchJob = viewModelScope.launch { executeSearch(trimmed) }
     }
 
     private suspend fun executeSearch(query: String) {
@@ -337,6 +366,10 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleNativeOnlyFilter() {
         _nativeOnlyFilter.value = !_nativeOnlyFilter.value
+    }
+
+    fun setNativeOnlyFilter(enabled: Boolean) {
+        _nativeOnlyFilter.value = enabled
     }
 
     fun openCard(item: MediaCardItem) {

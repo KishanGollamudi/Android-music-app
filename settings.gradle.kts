@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Mehfil"
+rootProject.name = "Naada"
 
 include(":app")

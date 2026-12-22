@@ -1,32 +1,45 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,462 +47,393 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.NavType
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
-import com.example.data.model.DetailType
-import com.example.data.model.Track
-import com.example.data.model.UserSession
-import com.example.ui.AuthUiState
-import com.example.ui.MainViewModel
-import com.example.ui.components.AddToPlaylistSheet
-import com.example.ui.components.FloatingPillBottomNav
-import com.example.ui.components.MehfilTab
-import com.example.ui.components.MiniPlayerDock
+import com.example.data.model.ActiveEngine
+import com.example.data.model.NavTab
+import com.example.data.model.PlaybackUiEvent
+import com.example.ui.NaadaViewModel
+import com.example.ui.components.FloatingBottomNavBar
+import com.example.ui.components.MiniPlayerBar
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.LoginScreen
-import com.example.ui.screens.MoodsRadioScreen
+import com.example.ui.screens.NaadaSplashScreen
 import com.example.ui.screens.NowPlayingSheet
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsSheet
-import com.example.ui.theme.LocalSongPalette
 import com.example.ui.theme.MehfilCanvasDark
 import com.example.ui.theme.MehfilTheme
 
-private const val ROUTE_DETAIL = "detail/{type}/{id}"
-
 class MainActivity : ComponentActivity() {
+
+    private val viewModel: NaadaViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
+
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
         )
+
         setContent {
-            MehfilRootApp()
+            val songPalette by viewModel.songPalette.collectAsStateWithLifecycle()
+
+            MehfilTheme(songPalette = songPalette) {
+                NaadaAppRoot(viewModel = viewModel)
+            }
         }
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun MehfilRootApp(viewModel: MainViewModel = viewModel()) {
-    val authState by viewModel.authState.collectAsStateWithLifecycle()
-    val songPalette by viewModel.songPalette.collectAsStateWithLifecycle()
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
+private fun NaadaAppRoot(viewModel: NaadaViewModel) {
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
 
-    MehfilTheme(songPalette = songPalette) {
-        Box(modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-        when (val state = authState) {
-            is AuthUiState.Checking -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MehfilCanvasDark),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        color = LocalSongPalette.current.accent,
-                        modifier = Modifier.size(36.dp)
+    val showSplash by viewModel.showSplash.collectAsStateWithLifecycle()
+    val isWakingServer by viewModel.isWakingServer.collectAsStateWithLifecycle()
+    val showLogin by viewModel.showLogin.collectAsStateWithLifecycle()
+    val loginLoading by viewModel.loginLoading.collectAsStateWithLifecycle()
+    val loginError by viewModel.loginError.collectAsStateWithLifecycle()
+    val session by viewModel.session.collectAsStateWithLifecycle()
+    val activeTheme by viewModel.activeTheme.collectAsStateWithLifecycle()
+    val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
+    val homeShelves by viewModel.homeShelves.collectAsStateWithLifecycle()
+    val homeLoading by viewModel.homeLoading.collectAsStateWithLifecycle()
+    val isSyncingHome by viewModel.isSyncingHome.collectAsStateWithLifecycle()
+    val showStarterFallback by viewModel.showStarterFallback.collectAsStateWithLifecycle()
+    val recentTracks by viewModel.recentTracks.collectAsStateWithLifecycle()
+    val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+    val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
+    val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
+    val searchError by viewModel.searchError.collectAsStateWithLifecycle()
+    val detailCollection by viewModel.detailCollection.collectAsStateWithLifecycle()
+    val detailLoading by viewModel.detailLoading.collectAsStateWithLifecycle()
+    val detailError by viewModel.detailError.collectAsStateWithLifecycle()
+    val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val showNowPlaying by viewModel.showNowPlaying.collectAsStateWithLifecycle()
+    val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
+
+    // Request POST_NOTIFICATIONS gracefully on Android 13+ for MediaSession lock-screen controls.
+    val notifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = {}
+    )
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // Listen for hybrid playback UI events — especially YouTube error 101/150/152/153 embed restrictions!
+    LaunchedEffect(Unit) {
+        viewModel.playbackEvents.collect { event ->
+            when (event) {
+                is PlaybackUiEvent.EmbedBlocked -> {
+                    val result = snackbarHostState.showSnackbar(
+                        message = "\"${event.trackTitle}\" blocks embedded playback (Error ${event.errorCode}).",
+                        actionLabel = "Open on YouTube",
+                        withDismissAction = true,
+                        duration = SnackbarDuration.Long
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        openYouTubeWatch(context, event.videoId)
+                    }
+                }
+                is PlaybackUiEvent.Message -> {
+                    snackbarHostState.showSnackbar(
+                        message = event.text,
+                        duration = SnackbarDuration.Short
                     )
                 }
             }
-
-            is AuthUiState.Unauthenticated -> {
-                LoginScreen(
-                    authState = state,
-                    defaultServerUrl = settings.serverBaseUrl,
-                    onLogin = viewModel::login
-                )
-            }
-
-            is AuthUiState.Authenticated -> {
-                RequestMediaNotificationPermissionOnce()
-                MehfilAuthenticatedShell(
-                    session = state.session,
-                    viewModel = viewModel
-                )
-            }
-        }
         }
     }
-}
 
-@Composable
-private fun RequestMediaNotificationPermissionOnce() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-    val context = LocalContext.current
-    val launcher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-        onResult = { }
-    )
     LaunchedEffect(Unit) {
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
-}
-
-@Composable
-private fun MehfilAuthenticatedShell(
-    session: UserSession,
-    viewModel: MainViewModel
-) {
-    val navController = rememberNavController()
-    val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route
-
-    val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
-    val homeState by viewModel.homeState.collectAsStateWithLifecycle()
-    val selectedHomeMood by viewModel.selectedHomeMood.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val searchState by viewModel.searchState.collectAsStateWithLifecycle()
-    val selectedRadioTag by viewModel.selectedRadioTag.collectAsStateWithLifecycle()
-    val liveRadioState by viewModel.liveRadioState.collectAsStateWithLifecycle()
-    val detailState by viewModel.detailState.collectAsStateWithLifecycle()
-    val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
-
-    val likedSongs by viewModel.likedSongs.collectAsStateWithLifecycle()
-    val likedSongIds by viewModel.likedSongIds.collectAsStateWithLifecycle()
-    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
-    val savedAlbums by viewModel.savedAlbums.collectAsStateWithLifecycle()
-    val savedArtists by viewModel.savedArtists.collectAsStateWithLifecycle()
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
-
-    var showNowPlaying by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
-    var trackForPlaylistSheet by remember { mutableStateOf<Track?>(null) }
-
-    val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(Unit) {
-        viewModel.snackMessage.collect { msg ->
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(msg)
+        viewModel.toastMessage.collect { msg ->
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
         }
     }
 
-    val songPalette = LocalSongPalette.current
+    val youTubeEngine = viewModel.playbackController.youTubeEngine
     val hasMiniPlayer = playbackState.currentTrack != null
-    val bottomContentPadding = if (hasMiniPlayer) 186.dp else 110.dp
+    val hasDetailOverlay = detailCollection != null || detailLoading || !detailError.isNullOrBlank()
+    var shouldMountYouTube by remember { mutableStateOf(false) }
 
-    val selectedTab = when (currentRoute) {
-        MehfilTab.SEARCH.route -> MehfilTab.SEARCH
-        MehfilTab.MOODS.route -> MehfilTab.MOODS
-        MehfilTab.LIBRARY.route -> MehfilTab.LIBRARY
-        else -> MehfilTab.HOME
-    }
-
-    val openDetail: (String, DetailType) -> Unit = { id, type ->
-        val encodedId = Uri.encode(id)
-        navController.navigate("detail/${type.name}/$encodedId")
+    LaunchedEffect(playbackState.activeEngine, playbackState.activeYouTubeVideoId) {
+        if (playbackState.activeEngine == ActiveEngine.YOUTUBE ||
+            !playbackState.activeYouTubeVideoId.isNullOrBlank()
+        ) {
+            shouldMountYouTube = true
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MehfilCanvasDark)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        songPalette.ambientTop.copy(alpha = 0.85f),
-                        songPalette.ambientMid.copy(alpha = 0.90f),
-                        songPalette.ambientBottom
-                    )
-                )
-            )
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        songPalette.accent.copy(alpha = 0.16f),
-                        Color.Transparent
-                    ),
-                    center = Offset(180f, 140f),
-                    radius = 950f
-                )
-            )
     ) {
+        // Lazily mounted off-screen audio-only YouTube player (1.dp / alpha 0.01f, never View.GONE).
+        if (shouldMountYouTube) {
+            AndroidView(
+                modifier = Modifier
+                    .size(1.dp)
+                    .alpha(0.01f)
+                    .align(Alignment.BottomEnd),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(1, 1)
+                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                        youTubeEngine.attachWebView(this)
+                    }
+                },
+                onRelease = { view ->
+                    youTubeEngine.detachWebView(view)
+                }
+            )
+        }
+
         Scaffold(
-            containerColor = Color.Transparent,
+            containerColor = MehfilCanvasDark,
             snackbarHost = {
                 SnackbarHost(
                     hostState = snackbarHostState,
-                    modifier = Modifier.padding(bottom = if (hasMiniPlayer) 168.dp else 94.dp)
+                    modifier = Modifier.padding(bottom = if (hasMiniPlayer && !showNowPlaying) 8.dp else 0.dp)
                 )
-            }
-        ) { _ ->
-            NavHost(
-                navController = navController,
-                startDestination = MehfilTab.HOME.route,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                composable(MehfilTab.HOME.route) {
-                    HomeScreen(
-                        session = session,
-                        homeState = homeState,
-                        selectedMood = selectedHomeMood,
-                        currentTrackId = playbackState.currentTrack?.id,
-                        likedSongIds = likedSongIds,
-                        bottomContentPadding = bottomContentPadding,
-                        onSelectMood = viewModel::selectHomeMood,
-                        onRefresh = viewModel::loadHome,
-                        onPlayTrack = { track, queue ->
-                            val idx = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                            viewModel.playerController.playQueue(queue, idx)
-                        },
-                        onToggleLike = viewModel::toggleLike,
-                        onAddToPlaylist = { trackForPlaylistSheet = it },
-                        onOpenDetail = openDetail,
-                        onOpenSettings = { showSettings = true },
-                        onLogout = viewModel::logout
-                    )
-                }
-
-                composable(MehfilTab.SEARCH.route) {
-                    SearchScreen(
-                        query = searchQuery,
-                        searchState = searchState,
-                        currentTrackId = playbackState.currentTrack?.id,
-                        likedSongIds = likedSongIds,
-                        bottomContentPadding = bottomContentPadding,
-                        onQueryChange = viewModel::updateSearchQuery,
-                        onSubmitSearch = viewModel::submitSearchNow,
-                        onPlayTrack = { track, queue ->
-                            val idx = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                            viewModel.playerController.playQueue(queue, idx)
-                        },
-                        onToggleLike = viewModel::toggleLike,
-                        onAddToPlaylist = { trackForPlaylistSheet = it },
-                        onOpenDetail = openDetail
-                    )
-                }
-
-                composable(MehfilTab.MOODS.route) {
-                    MoodsRadioScreen(
-                        selectedTag = selectedRadioTag,
-                        liveRadioState = liveRadioState,
-                        currentTrackId = playbackState.currentTrack?.id,
-                        bottomContentPadding = bottomContentPadding,
-                        onLaunchMoodRadio = viewModel::launchMoodRadio,
-                        onSelectRadioTag = viewModel::loadLiveRadio,
-                        onPlayStation = { station, stations ->
-                            val idx = stations.indexOfFirst { it.id == station.id }.coerceAtLeast(0)
-                            viewModel.playerController.playQueue(
-                                tracks = stations,
-                                startIndex = idx,
-                                radioSourceTitle = "Live Radio"
+            },
+            bottomBar = {
+                if (!showLogin && !showSplash) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Transparent)
+                            .navigationBarsPadding()
+                    ) {
+                        AnimatedVisibility(
+                            visible = hasMiniPlayer,
+                            enter = slideInVertically { it } + fadeIn(),
+                            exit = slideOutVertically { it } + fadeOut()
+                        ) {
+                            MiniPlayerBar(
+                                playbackState = playbackState,
+                                onExpand = { viewModel.setNowPlayingVisible(true) },
+                                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                                onSkipNext = { viewModel.playbackController.skipNext() },
+                                onSkipPrevious = { viewModel.playbackController.skipPrevious() }
                             )
                         }
-                    )
-                }
 
-                composable(MehfilTab.LIBRARY.route) {
-                    LibraryScreen(
-                        likedSongs = likedSongs,
-                        likedSongIds = likedSongIds,
-                        playlists = playlists,
-                        savedAlbums = savedAlbums,
-                        savedArtists = savedArtists,
-                        currentTrackId = playbackState.currentTrack?.id,
-                        bottomContentPadding = bottomContentPadding,
-                        onPlayQueue = { tracks, idx, shuffle ->
-                            viewModel.playerController.playQueue(tracks, idx, shuffle)
-                        },
-                        onToggleLike = viewModel::toggleLike,
-                        onAddToPlaylist = { trackForPlaylistSheet = it },
-                        onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
-                        onDeletePlaylist = viewModel::deletePlaylist,
-                        onOpenDetail = openDetail
-                    )
-                }
-
-                composable(
-                    route = ROUTE_DETAIL,
-                    arguments = listOf(
-                        navArgument("type") { type = NavType.StringType },
-                        navArgument("id") { type = NavType.StringType }
-                    )
-                ) { backStack ->
-                    val typeName = backStack.arguments?.getString("type") ?: DetailType.ALBUM.name
-                    val rawId = backStack.arguments?.getString("id") ?: ""
-                    val id = Uri.decode(rawId)
-                    val detailType = runCatching { DetailType.valueOf(typeName) }
-                        .getOrDefault(DetailType.ALBUM)
-
-                    LaunchedEffect(id, detailType) {
-                        viewModel.loadDetail(id, detailType)
-                    }
-
-                    val isAlbumSaved by viewModel.observeIsAlbumSaved(id)
-                        .collectAsStateWithLifecycle(initialValue = false)
-                    val isArtistSaved by viewModel.observeIsArtistSaved(id)
-                        .collectAsStateWithLifecycle(initialValue = false)
-                    val isSaved = when (detailType) {
-                        DetailType.ALBUM -> isAlbumSaved
-                        DetailType.ARTIST -> isArtistSaved
-                        DetailType.PLAYLIST -> false
-                    }
-
-                    DetailScreen(
-                        detailState = detailState,
-                        detailType = detailType,
-                        isSaved = isSaved,
-                        currentTrackId = playbackState.currentTrack?.id,
-                        likedSongIds = likedSongIds,
-                        bottomContentPadding = bottomContentPadding,
-                        onBack = { navController.popBackStack() },
-                        onRetry = { viewModel.loadDetail(id, detailType) },
-                        onToggleSave = { detail ->
-                            when (detail.type) {
-                                DetailType.ALBUM -> viewModel.toggleSaveAlbum(
-                                    com.example.data.model.AlbumSummary(
-                                        id = detail.id,
-                                        title = detail.title,
-                                        subtitle = detail.subtitle,
-                                        artworkUrl = detail.artworkUrl
-                                    ),
-                                    isAlbumSaved
-                                )
-                                DetailType.ARTIST -> viewModel.toggleSaveArtist(
-                                    com.example.data.model.ArtistSummary(
-                                        id = detail.id,
-                                        name = detail.title,
-                                        subtitle = detail.subtitle,
-                                        artworkUrl = detail.artworkUrl
-                                    ),
-                                    isArtistSaved
-                                )
-                                DetailType.PLAYLIST -> Unit
+                        FloatingBottomNavBar(
+                            activeTab = activeTab,
+                            isPlaying = playbackState.isPlaying,
+                            onSelectTab = { tab ->
+                                if (tab == NavTab.SETTINGS) {
+                                    viewModel.setSettingsVisible(true)
+                                } else {
+                                    viewModel.selectTab(tab)
+                                }
+                            },
+                            onCenterClick = {
+                                if (hasMiniPlayer) {
+                                    viewModel.setNowPlayingVisible(true)
+                                } else {
+                                    viewModel.searchByTag("Trending Hits")
+                                }
                             }
-                        },
-                        onPlayQueue = { tracks, idx, shuffle ->
-                            viewModel.playerController.playQueue(tracks, idx, shuffle)
-                        },
-                        onToggleLike = viewModel::toggleLike,
-                        onAddToPlaylist = { trackForPlaylistSheet = it },
-                        onOpenAlbum = { album -> openDetail(album.id, album.type) }
-                    )
-                }
-            }
-        }
-
-        // Persistent Mini-Player Dock + Floating Pill Bottom Nav
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-        ) {
-            val activeTrack = playbackState.currentTrack
-            AnimatedVisibility(
-                visible = activeTrack != null && !showNowPlaying,
-                enter = slideInVertically { it } + fadeIn(),
-                exit = slideOutVertically { it } + fadeOut()
-            ) {
-                if (activeTrack != null) {
-                    val progress = if (playbackState.durationMs > 0L) {
-                        playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()
-                    } else 0f
-                    MiniPlayerDock(
-                        track = activeTrack,
-                        isPlaying = playbackState.isPlaying,
-                        isBuffering = playbackState.isBuffering,
-                        isLiked = activeTrack.id in likedSongIds,
-                        progressFraction = progress,
-                        onTogglePlay = viewModel.playerController::togglePlayPause,
-                        onToggleLike = { viewModel.toggleLike(activeTrack) },
-                        onExpand = { showNowPlaying = true },
-                        modifier = Modifier.padding(bottom = 2.dp)
-                    )
-                }
-            }
-
-            FloatingPillBottomNav(
-                selectedTab = selectedTab,
-                onTabSelected = { tab ->
-                    navController.navigate(tab.route) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = true
-                        }
-                        launchSingleTop = true
-                        restoreState = true
+                        )
                     }
                 }
-            )
-        }
-
-        // Full-Screen Now Playing Sheet
-        AnimatedVisibility(
-            visible = showNowPlaying && playbackState.currentTrack != null,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut()
-        ) {
-            NowPlayingSheet(
-                playbackState = playbackState,
-                lyricsState = lyricsState,
-                likedSongIds = likedSongIds,
-                onCollapse = { showNowPlaying = false },
-                onTogglePlay = viewModel.playerController::togglePlayPause,
-                onSeek = viewModel.playerController::seekTo,
-                onSkipNext = viewModel.playerController::skipNext,
-                onSkipPrev = viewModel.playerController::skipPrevious,
-                onToggleShuffle = viewModel.playerController::toggleShuffle,
-                onCycleRepeat = viewModel.playerController::cycleRepeat,
-                onToggleLike = viewModel::toggleLike,
-                onAddToPlaylist = { trackForPlaylistSheet = it },
-                onPlayQueueIndex = viewModel.playerController::playQueueIndex,
-                onStartSongRadio = viewModel::startSongRadio,
-                onRetryLyrics = viewModel::loadLyricsForTrack
-            )
-        }
-
-        // Playlist Picker Modal
-        trackForPlaylistSheet?.let { track ->
-            AddToPlaylistSheet(
-                track = track,
-                playlists = playlists,
-                onDismiss = { trackForPlaylistSheet = null },
-                onSelectPlaylist = { playlistId ->
-                    viewModel.addTrackToPlaylist(playlistId, track)
-                    trackForPlaylistSheet = null
-                },
-                onCreatePlaylist = { name ->
-                    viewModel.createPlaylist(name, trackToAdd = track)
-                    trackForPlaylistSheet = null
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+            ) {
+                if (hasDetailOverlay) {
+                    DetailScreen(
+                        collection = detailCollection,
+                        isLoading = detailLoading,
+                        errorMessage = detailError,
+                        playbackState = playbackState,
+                        likedIds = likedIds,
+                        bottomPadding = PaddingValues(bottom = innerPadding.calculateBottomPadding()),
+                        onBack = { viewModel.closeDetail() },
+                        onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                        onToggleLike = { viewModel.toggleLike(it) },
+                        onAddToQueue = { viewModel.playbackController.addToQueue(it) }
+                    )
+                } else {
+                    AnimatedContent(
+                        targetState = activeTab,
+                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                        label = "tabTransition"
+                    ) { tab ->
+                        val bottomPad = PaddingValues(bottom = innerPadding.calculateBottomPadding())
+                        when (tab) {
+                            NavTab.HOME -> HomeScreen(
+                                shelves = homeShelves,
+                                recentTracks = recentTracks,
+                                playbackState = playbackState,
+                                isLoading = homeLoading,
+                                isSyncing = isSyncingHome,
+                                showStarterFallback = showStarterFallback,
+                                displayName = session.displayName,
+                                bottomPadding = bottomPad,
+                                onRefresh = { viewModel.loadHome(forceRefresh = true) },
+                                onOpenSearch = { viewModel.selectTab(NavTab.SEARCH) },
+                                onOpenSettings = { viewModel.setSettingsVisible(true) },
+                                onSearchTag = { tag -> viewModel.searchByTag(tag) },
+                                onCardClick = { viewModel.openCard(it) },
+                                onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() }
+                            )
+                            NavTab.SEARCH -> SearchScreen(
+                                query = searchQuery,
+                                results = searchResults,
+                                recentSearches = recentSearches,
+                                isSearching = isSearching,
+                                errorMessage = searchError,
+                                playbackState = playbackState,
+                                likedIds = likedIds,
+                                bottomPadding = bottomPad,
+                                onQueryChange = { viewModel.onSearchQueryChange(it) },
+                                onSubmitSearch = { viewModel.submitSearch(it) },
+                                onDeleteRecentSearch = { viewModel.deleteRecentSearch(it) },
+                                onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                onToggleLike = { viewModel.toggleLike(it) },
+                                onAddToQueue = { viewModel.playbackController.addToQueue(it) },
+                                onCardClick = { viewModel.openCard(it) }
+                            )
+                            NavTab.LIBRARY -> LibraryScreen(
+                                likedTracks = likedTracks,
+                                recentTracks = recentTracks,
+                                playbackState = playbackState,
+                                likedIds = likedIds,
+                                bottomPadding = bottomPad,
+                                onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                onToggleLike = { viewModel.toggleLike(it) },
+                                onAddToQueue = { viewModel.playbackController.addToQueue(it) },
+                                onSearchTag = { tag -> viewModel.searchByTag(tag) }
+                            )
+                            NavTab.SETTINGS -> HomeScreen(
+                                shelves = homeShelves,
+                                recentTracks = recentTracks,
+                                playbackState = playbackState,
+                                isLoading = homeLoading,
+                                isSyncing = isSyncingHome,
+                                showStarterFallback = showStarterFallback,
+                                displayName = session.displayName,
+                                bottomPadding = bottomPad,
+                                onRefresh = { viewModel.loadHome(forceRefresh = true) },
+                                onOpenSearch = { viewModel.selectTab(NavTab.SEARCH) },
+                                onOpenSettings = { viewModel.setSettingsVisible(true) },
+                                onSearchTag = { tag -> viewModel.searchByTag(tag) },
+                                onCardClick = { viewModel.openCard(it) },
+                                onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() }
+                            )
+                        }
+                    }
                 }
-            )
+            }
         }
 
-        // Settings Modal
-        if (showSettings) {
+        // Full-screen Settings sheet
+        AnimatedVisibility(
+            visible = showSettings,
+            enter = slideInVertically { it } + fadeIn(tween(240)),
+            exit = slideOutVertically { it } + fadeOut(tween(200))
+        ) {
             SettingsSheet(
                 session = session,
-                settings = settings,
-                onDismiss = { showSettings = false },
-                onSelectAccentPreset = viewModel::updateAccentPreset,
-                onSaveSettings = viewModel::updateSettings,
-                onLogout = viewModel::logout
+                activeTheme = activeTheme,
+                onSelectTheme = { viewModel.setTheme(it) },
+                onClearCache = { viewModel.clearLocalCache() },
+                onSignOut = { viewModel.signOutOrOpenLogin() },
+                onBack = { viewModel.setSettingsVisible(false) }
             )
         }
+
+        // Full-screen Now Playing sheet with dynamic album-art tinting
+        AnimatedVisibility(
+            visible = showNowPlaying && hasMiniPlayer,
+            enter = slideInVertically { it } + fadeIn(tween(260)),
+            exit = slideOutVertically { it } + fadeOut(tween(220))
+        ) {
+            val currentTrack = playbackState.currentTrack
+            NowPlayingSheet(
+                playbackState = playbackState,
+                isLiked = currentTrack != null && currentTrack.id in likedIds,
+                onDismiss = { viewModel.setNowPlayingVisible(false) },
+                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                onSkipNext = { viewModel.playbackController.skipNext() },
+                onSkipPrevious = { viewModel.playbackController.skipPrevious() },
+                onSeek = { viewModel.playbackController.seekTo(it) },
+                onToggleShuffle = { viewModel.playbackController.toggleShuffle() },
+                onCycleRepeat = { viewModel.playbackController.cycleRepeatMode() },
+                onToggleLike = { viewModel.toggleLike(it) },
+                onAddToQueue = { viewModel.playbackController.addToQueue(it) },
+                onSelectQueueTrack = { viewModel.playTrack(it, playbackState.queue) },
+                onRemoveFromQueue = { viewModel.playbackController.removeFromQueue(it) },
+                onOpenOnYouTube = { videoId -> openYouTubeWatch(context, videoId) }
+            )
+        }
+
+        // Login screen
+        AnimatedVisibility(
+            visible = showLogin && !showSplash,
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(220))
+        ) {
+            LoginScreen(
+                isLoading = loginLoading,
+                errorMessage = loginError,
+                onLogin = { user, pass -> viewModel.login(user, pass) },
+                onContinueAsGuest = { viewModel.dismissLogin() }
+            )
+        }
+
+        // Naada Splash screen with damru emblem & creator attribution
+        AnimatedVisibility(
+            visible = showSplash,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(420))
+        ) {
+            NaadaSplashScreen(isWakingServer = isWakingServer)
+        }
+    }
+}
+
+private fun openYouTubeWatch(context: android.content.Context, videoId: String) {
+    runCatching {
+        val intent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://www.youtube.com/watch?v=${Uri.encode(videoId)}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
     }
 }

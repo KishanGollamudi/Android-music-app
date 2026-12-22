@@ -11,8 +11,8 @@ appId: com.aistudio.mehfil.krmfxq
     visible:
       id: "login_username_input"
     timeout: 20000
-- assertVisible: "Mehfil"
-- assertVisible: "Enter Mehfil"
+- assertVisible: "naada."
+- assertVisible: "Enter Naada"
 - assertVisible:
     id: "login_submit_button"
 
@@ -119,7 +119,7 @@ appId: com.aistudio.mehfil.krmfxq
 - assertNotVisible: "No Liked Songs yet"
 - assertVisible: "Play All.*"
 
-# 8. Open Settings, switch accent color to Blue, and verify app stays responsive
+# 8. Open Settings, switch accent color to Mint, and verify app stays responsive
 - tapOn:
     id: "nav_tab_home"
 - extendedWaitUntil:
@@ -139,7 +139,7 @@ appId: com.aistudio.mehfil.krmfxq
     timeout: 10000
 - assertVisible: "Default Accent Theme"
 - tapOn:
-    id: "accent_preset_blue"
+    id: "accent_preset_mint"
 - assertVisible: "Save"
 - tapOn: "Save"
 

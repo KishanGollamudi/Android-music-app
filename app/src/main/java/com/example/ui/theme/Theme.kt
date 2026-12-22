@@ -15,6 +15,33 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 @Immutable
+data class SongPalette(
+    val accent: Color,
+    val accentSecondary: Color,
+    val ambientTop: Color,
+    val ambientMid: Color,
+    val ambientBottom: Color,
+    val surfaceTint: Color,
+    val onAccent: Color,
+    val isNeutralFallback: Boolean = false
+) {
+    companion object {
+        fun fallbackFor(preset: AccentPreset = AccentPreset.IRIS): SongPalette = SongPalette(
+            accent = preset.primary,
+            accentSecondary = preset.secondary,
+            ambientTop = preset.ambientTop,
+            ambientMid = preset.ambientMid,
+            ambientBottom = MehfilCanvasDark,
+            surfaceTint = preset.surfaceTint,
+            onAccent = preset.onAccent,
+            isNeutralFallback = true
+        )
+
+        val NeutralFallback = fallbackFor(AccentPreset.IRIS)
+    }
+}
+
+@Immutable
 data class AnimatedSongColors(
     val accent: Color,
     val accentSecondary: Color,

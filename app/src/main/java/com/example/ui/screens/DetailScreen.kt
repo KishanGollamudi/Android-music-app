@@ -2,8 +2,6 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,83 +13,79 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.data.model.AlbumSummary
-import com.example.data.model.ArtistSummary
-import com.example.data.model.DetailData
-import com.example.data.model.DetailType
+import com.example.data.model.DetailCollection
+import com.example.data.model.PlaybackState
 import com.example.data.model.Track
-import com.example.ui.UiContentState
-import com.example.ui.components.AlbumSquareCard
-import com.example.ui.components.MehfilArtwork
-import com.example.ui.components.SkeletonBox
-import com.example.ui.components.TrackRow
+import com.example.ui.components.NaadaArtwork
+import com.example.ui.components.NaadaTrackRow
 import com.example.ui.theme.LocalSongPalette
+import com.example.ui.theme.MehfilCanvasDark
 import com.example.ui.theme.MehfilHairlineBorder
 import com.example.ui.theme.MehfilTextPrimary
 import com.example.ui.theme.MehfilTextSecondary
 
 @Composable
 fun DetailScreen(
-    detailState: UiContentState<DetailData>,
-    detailType: DetailType,
-    isSaved: Boolean,
-    currentTrackId: String?,
-    likedSongIds: Set<String>,
-    bottomContentPadding: Dp,
+    collection: DetailCollection?,
+    isLoading: Boolean,
+    errorMessage: String?,
+    playbackState: PlaybackState,
+    likedIds: Set<String>,
+    bottomPadding: PaddingValues,
     onBack: () -> Unit,
-    onRetry: () -> Unit,
-    onToggleSave: (DetailData) -> Unit,
-    onPlayQueue: (List<Track>, Int, Boolean) -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
-    onAddToPlaylist: (Track) -> Unit,
-    onOpenAlbum: (AlbumSummary) -> Unit
+    onAddToQueue: (Track) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    BackHandler(onBack = onBack)
-    val songPalette = LocalSongPalette.current
+    BackHandler { onBack() }
+    val palette = LocalSongPalette.current
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding()
+            .background(MehfilCanvasDark)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        palette.ambientTop.copy(alpha = 0.6f),
+                        MehfilCanvasDark,
+                        MehfilCanvasDark
+                    )
+                )
+            )
+            .testTag("detail_screen")
     ) {
-        // Top Navigation Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
                 onClick = onBack,
@@ -103,218 +97,132 @@ fun DetailScreen(
                     tint = MehfilTextPrimary
                 )
             }
-
-            if (detailState is UiContentState.Success && detailType != DetailType.PLAYLIST) {
-                val data = detailState.data
-                IconButton(onClick = { onToggleSave(data) }) {
-                    Icon(
-                        imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                        contentDescription = if (isSaved) "Remove from library" else "Save to library",
-                        tint = if (isSaved) songPalette.accent else MehfilTextPrimary
-                    )
-                }
+            if (collection != null) {
+                Text(
+                    text = collection.title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MehfilTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 16.dp)
+                )
             }
         }
 
-        when (detailState) {
-            is UiContentState.Loading -> {
+        if (isLoading) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = palette.accent)
+            }
+            return@Column
+        }
+
+        if (collection == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = errorMessage ?: "Collection unavailable.",
+                    color = MehfilTextSecondary,
+                    textAlign = TextAlign.Center
+                )
+            }
+            return@Column
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                bottom = bottomPadding.calculateBottomPadding() + 24.dp
+            )
+        ) {
+            item {
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    SkeletonBox(modifier = Modifier.size(210.dp), shape = RoundedCornerShape(22.dp))
-                    SkeletonBox(modifier = Modifier.size(200.dp, 24.dp))
-                    repeat(5) {
-                        SkeletonBox(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(60.dp),
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                    }
-                }
-            }
-
-            is UiContentState.Error -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    NaadaArtwork(
+                        url = collection.artworkUrl,
+                        contentDescription = "${collection.title} artwork",
+                        modifier = Modifier.size(196.dp),
+                        shape = RoundedCornerShape(22.dp)
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = collection.title,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MehfilTextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    if (collection.subtitle.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = detailState.message,
-                            style = MaterialTheme.typography.bodyLarge,
+                            text = collection.subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MehfilTextSecondary,
                             textAlign = TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.height(14.dp))
+                    }
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Button(
-                            onClick = onRetry,
+                            onClick = {
+                                collection.tracks.firstOrNull()?.let { onPlayTrack(it, collection.tracks) }
+                            },
+                            enabled = collection.tracks.isNotEmpty(),
+                            shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = songPalette.accent,
-                                contentColor = songPalette.onAccent
-                            )
+                                containerColor = palette.accent,
+                                contentColor = palette.onAccent
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("detail_play_all_button")
                         ) {
-                            Text("Retry")
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Play All", fontWeight = FontWeight.SemiBold)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                if (collection.tracks.isNotEmpty()) {
+                                    val shuffled = collection.tracks.shuffled()
+                                    onPlayTrack(shuffled.first(), shuffled)
+                                }
+                            },
+                            enabled = collection.tracks.isNotEmpty(),
+                            shape = RoundedCornerShape(14.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MehfilHairlineBorder),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Icon(Icons.Rounded.Shuffle, contentDescription = null, tint = MehfilTextPrimary)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Shuffle", color = MehfilTextPrimary)
                         }
                     }
+                    Spacer(modifier = Modifier.height(18.dp))
                 }
             }
 
-            is UiContentState.Success -> {
-                val detail = detailState.data
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = bottomContentPadding),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // Artwork-tinted Hero Header
-                    item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 8.dp)
-                                .clip(RoundedCornerShape(26.dp))
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            songPalette.surfaceTint.copy(alpha = 0.8f),
-                                            Color(0x99141418)
-                                        )
-                                    )
-                                )
-                                .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(26.dp))
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            MehfilArtwork(
-                                url = detail.artworkUrl,
-                                contentDescription = detail.title,
-                                modifier = Modifier.size(196.dp),
-                                shape = if (detail.type == DetailType.ARTIST) CircleShape else RoundedCornerShape(20.dp)
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                text = detail.title,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MehfilTextPrimary,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (detail.subtitle.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = detail.subtitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MehfilTextSecondary,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            if (detail.tracks.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(18.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(46.dp)
-                                            .clip(CircleShape)
-                                            .background(songPalette.accent)
-                                            .clickable { onPlayQueue(detail.tracks, 0, false) }
-                                            .testTag("detail_play_all_button"),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = null,
-                                            tint = songPalette.onAccent,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Play All",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = songPalette.onAccent
-                                        )
-                                    }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(46.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0x991E1E26))
-                                            .border(1.dp, MehfilHairlineBorder, CircleShape)
-                                            .clickable { onPlayQueue(detail.tracks, 0, true) }
-                                            .testTag("detail_shuffle_button"),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Shuffle,
-                                            contentDescription = null,
-                                            tint = MehfilTextPrimary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Shuffle",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MehfilTextPrimary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    itemsIndexed(detail.tracks, key = { idx, t -> "dt_${idx}_${t.id}" }) { idx, track ->
-                        TrackRow(
-                            track = track,
-                            trackNumber = idx + 1,
-                            isPlayingTrack = track.id == currentTrackId,
-                            isLiked = track.id in likedSongIds,
-                            onPlayClick = { onPlayQueue(detail.tracks, idx, false) },
-                            onToggleLike = { onToggleLike(track) },
-                            onAddToPlaylist = { onAddToPlaylist(track) },
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        )
-                    }
-
-                    if (detail.albums.isNotEmpty()) {
-                        item {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "Albums",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MehfilTextPrimary,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-                            )
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 20.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                items(detail.albums, key = { "dal_${it.id}" }) { album ->
-                                    AlbumSquareCard(
-                                        album = album,
-                                        onClick = { onOpenAlbum(album) }
-                                    )
-                                }
-                            }
-                        }
-                    }
+            items(collection.tracks, key = { it.id }) { track ->
+                Box(modifier = Modifier.padding(horizontal = 8.dp)) {
+                    NaadaTrackRow(
+                        track = track,
+                        isCurrent = playbackState.currentTrack?.id == track.id,
+                        isPlaying = playbackState.isPlaying,
+                        isLiked = track.id in likedIds,
+                        onClick = { onPlayTrack(track, collection.tracks) },
+                        onToggleLike = { onToggleLike(track) },
+                        onAddToQueue = { onAddToQueue(track) }
+                    )
                 }
             }
         }

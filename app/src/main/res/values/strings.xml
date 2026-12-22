@@ -1,3 +1,7 @@
 <resources>
-    <string name="app_name">Mehfil</string>
+    <string name="app_name">Naada</string>
+    <string name="media_notification_channel_name">Naada Playback</string>
+    <string name="splash_tagline">नाद • Sound &amp; Music</string>
+    <string name="creator_attribution">Built by Kishan Gollamudi</string>
+    <string name="app_version_label">v1.0.0</string>
 </resources>

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,369 +17,435 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.data.model.DetailType
+import com.example.R
+import com.example.data.model.MediaCardItem
+import com.example.data.model.PlaybackState
 import com.example.data.model.SearchResults
 import com.example.data.model.Track
-import com.example.ui.UiContentState
-import com.example.ui.components.AlbumSquareCard
-import com.example.ui.components.ArtistCircleCard
-import com.example.ui.components.MehfilArtwork
-import com.example.ui.components.PlaylistSquareCard
-import com.example.ui.components.SkeletonBox
-import com.example.ui.components.TrackRow
+import com.example.ui.components.NaadaShelfCard
 import com.example.ui.theme.LocalSongPalette
 import com.example.ui.theme.MehfilHairlineBorder
+import com.example.ui.theme.MehfilSurfaceDark
 import com.example.ui.theme.MehfilTextMuted
 import com.example.ui.theme.MehfilTextPrimary
 import com.example.ui.theme.MehfilTextSecondary
+
+private val searchFilterTabs = listOf("All", "Songs", "Albums", "Artists", "Moods")
+private val discoverMoods = listOf(
+    "Telugu Hits",
+    "Hindi Classics",
+    "Late Night",
+    "Lo-Fi",
+    "Devotional",
+    "Global Pop",
+    "Workout",
+    "Acoustic"
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     query: String,
-    searchState: UiContentState<SearchResults>?,
-    currentTrackId: String?,
-    likedSongIds: Set<String>,
-    bottomContentPadding: Dp,
+    results: SearchResults,
+    recentSearches: List<String>,
+    isSearching: Boolean,
+    errorMessage: String?,
+    playbackState: PlaybackState,
+    likedIds: Set<String>,
+    bottomPadding: PaddingValues,
     onQueryChange: (String) -> Unit,
-    onSubmitSearch: () -> Unit,
+    onSubmitSearch: (String) -> Unit,
+    onDeleteRecentSearch: (String) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
-    onAddToPlaylist: (Track) -> Unit,
-    onOpenDetail: (String, DetailType) -> Unit
+    onAddToQueue: (Track) -> Unit,
+    onCardClick: (MediaCardItem) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val songPalette = LocalSongPalette.current
-    val quickTags = listOf("Arijit Singh", "Kishore Kumar", "Pritam", "Lata Mangeshkar", "AR Rahman", "Sufi")
+    val palette = LocalSongPalette.current
+    var selectedFilter by remember { mutableStateOf("All") }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding()
+            .testTag("search_screen")
     ) {
         Text(
-            text = "Search",
-            style = MaterialTheme.typography.displaySmall,
+            text = "Discover",
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
             color = MehfilTextPrimary,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 12.dp)
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 12.dp)
         )
 
-        // Rounded Glass Pill Search Bar
-        Row(
+        // Pill-shaped search bar
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text("Songs, albums, artists, moods...") },
+            leadingIcon = {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = MehfilTextSecondary)
+            },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Clear search",
+                            tint = MehfilTextSecondary
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            shape = CircleShape,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = palette.accent,
+                unfocusedBorderColor = MehfilHairlineBorder,
+                focusedContainerColor = MehfilSurfaceDark,
+                unfocusedContainerColor = MehfilSurfaceDark,
+                focusedTextColor = MehfilTextPrimary,
+                unfocusedTextColor = MehfilTextPrimary,
+                cursorColor = palette.accent
+            ),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(query) }),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .height(52.dp)
-                .clip(CircleShape)
-                .background(Color(0xCC1B1B22))
-                .border(1.dp, MehfilHairlineBorder, CircleShape)
-                .padding(start = 16.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .testTag("search_input")
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Horizontal filter chips
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = "Search",
-                tint = songPalette.accent,
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = "What do you want to listen to?",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MehfilTextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MehfilTextPrimary),
-                    cursorBrush = SolidColor(songPalette.accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("search_input")
+            items(searchFilterTabs) { label ->
+                val selected = selectedFilter == label
+                FilterChip(
+                    selected = selected,
+                    onClick = { selectedFilter = label },
+                    label = {
+                        Text(
+                            text = label,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                    },
+                    shape = CircleShape,
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = palette.accent,
+                        selectedLabelColor = palette.onAccent,
+                        containerColor = MehfilSurfaceDark,
+                        labelColor = MehfilTextSecondary
+                    ),
+                    border = null,
+                    modifier = Modifier.height(44.dp)
                 )
-            }
-            if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear search",
-                        tint = MehfilTextSecondary
-                    )
-                }
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        when (searchState) {
-            null -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                ) {
-                    Text(
-                        text = "Trending Searches",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MehfilTextPrimary
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        quickTags.forEach { tag ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Color(0x99191920))
-                                    .border(1.dp, MehfilHairlineBorder, CircleShape)
-                                    .clickable { onQueryChange(tag) }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                            ) {
-                                Text(
-                                    text = tag,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MehfilTextPrimary
-                                )
-                            }
-                        }
-                    }
-                }
+        if (isSearching) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = palette.accent)
             }
+            return@Column
+        }
 
-            is UiContentState.Loading -> {
-                Column(
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    SkeletonBox(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(120.dp),
-                        shape = RoundedCornerShape(20.dp)
-                    )
-                    repeat(5) {
-                        SkeletonBox(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(64.dp),
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                    }
-                }
-            }
-
-            is UiContentState.Error -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = searchState.message,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MehfilTextSecondary
-                    )
-                }
-            }
-
-            is UiContentState.Success -> {
-                val results = searchState.data
-                val hasAny = results.topResultTrack != null ||
-                    results.topResultAlbum != null ||
-                    results.topResultArtist != null ||
-                    results.songs.isNotEmpty() ||
-                    results.albums.isNotEmpty() ||
-                    results.artists.isNotEmpty() ||
-                    results.playlists.isNotEmpty()
-
-                if (!hasAny) {
+        if (query.isBlank() || selectedFilter == "Moods") {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = 6.dp,
+                    bottom = bottomPadding.calculateBottomPadding() + 28.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
+            ) {
+                // Featured Mood Discovery Banner
+                item {
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .height(132.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(22.dp))
+                            .clickable {
+                                selectedFilter = "All"
+                                onSubmitSearch("Late Night Chill")
+                            }
                     ) {
-                        Text(
-                            text = "No results found for \"$query\"",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MehfilTextSecondary
+                        Image(
+                            painter = painterResource(id = R.drawable.naada_hero_banner_1797932390741),
+                            contentDescription = "Mood discovery banner",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Color(0xDD0B0C10), Color(0x660B0C10))
+                                    )
+                                )
+                        )
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = palette.accentSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "MOOD DISCOVERY",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.accentSecondary
+                                )
+                            }
+                            Text(
+                                text = "Late Night Resonance",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MehfilTextPrimary
+                            )
+                            Text(
+                                text = "Tap to explore ambient & chill tracks",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MehfilTextSecondary
+                            )
+                        }
                     }
-                } else {
-                    // Render backend's already-ranked results strictly in order
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = bottomContentPadding),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        val topTrack = results.topResultTrack
-                        val topAlbum = results.topResultAlbum
-                        val topArtist = results.topResultArtist
+                }
 
-                        if (topTrack != null || topAlbum != null || topArtist != null) {
-                            item {
-                                Text(
-                                    text = "Top Result",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MehfilTextPrimary,
-                                    modifier = Modifier.padding(horizontal = 20.dp)
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                TopResultCard(
-                                    track = topTrack,
-                                    albumTitle = topAlbum?.title,
-                                    albumSubtitle = topAlbum?.subtitle,
-                                    albumArtwork = topAlbum?.artworkUrl,
-                                    artistName = topArtist?.name,
-                                    artistArtwork = topArtist?.artworkUrl,
-                                    onClick = {
-                                        when {
-                                            topTrack != null -> onPlayTrack(topTrack, results.songs)
-                                            topAlbum != null -> onOpenDetail(topAlbum.id, topAlbum.type)
-                                            topArtist != null -> onOpenDetail(topArtist.id, DetailType.ARTIST)
-                                        }
-                                    },
-                                    modifier = Modifier.padding(horizontal = 20.dp)
-                                )
-                            }
-                        }
-
-                        if (results.songs.isNotEmpty()) {
-                            item {
-                                Text(
-                                    text = "Songs",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MehfilTextPrimary,
-                                    modifier = Modifier.padding(horizontal = 20.dp)
-                                )
-                            }
-                            itemsIndexed(results.songs, key = { _, it -> "sr_${it.id}" }) { index, track ->
-                                TrackRow(
-                                    track = track,
-                                    isPlayingTrack = track.id == currentTrackId,
-                                    isLiked = track.id in likedSongIds,
-                                    onPlayClick = { onPlayTrack(track, results.songs) },
-                                    onToggleLike = { onToggleLike(track) },
-                                    onAddToPlaylist = { onAddToPlaylist(track) },
-                                    modifier = Modifier
-                                        .padding(horizontal = 12.dp)
-                                        .testTag("search_song_$index")
-                                )
-                            }
-                        }
-
-                        if (results.albums.isNotEmpty()) {
-                            item {
-                                Text(
-                                    text = "Albums",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MehfilTextPrimary,
-                                    modifier = Modifier.padding(horizontal = 20.dp)
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 20.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    items(results.albums, key = { "sa_${it.id}" }) { album ->
-                                        AlbumSquareCard(
-                                            album = album,
-                                            onClick = { onOpenDetail(album.id, album.type) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (results.artists.isNotEmpty()) {
-                            item {
-                                Text(
-                                    text = "Artists",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MehfilTextPrimary,
-                                    modifier = Modifier.padding(horizontal = 20.dp)
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 20.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    items(results.artists, key = { "sar_${it.id}" }) { artist ->
-                                        ArtistCircleCard(
-                                            artist = artist,
-                                            onClick = { onOpenDetail(artist.id, DetailType.ARTIST) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (results.playlists.isNotEmpty()) {
-                            item {
-                                Text(
-                                    text = "Playlists",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MehfilTextPrimary,
-                                    modifier = Modifier.padding(horizontal = 20.dp)
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 20.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    items(results.playlists, key = { "spl_${it.id}" }) { pl ->
-                                        PlaylistSquareCard(
-                                            playlist = pl,
-                                            onClick = { onOpenDetail(pl.id, DetailType.PLAYLIST) }
-                                        )
-                                    }
+                if (recentSearches.isNotEmpty() && selectedFilter != "Moods") {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Recent Searches",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MehfilTextPrimary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                recentSearches.forEach { term ->
+                                    AssistChip(
+                                        onClick = { onSubmitSearch(term) },
+                                        label = { Text(term, color = MehfilTextPrimary) },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.History,
+                                                contentDescription = null,
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        trailingIcon = {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Remove $term",
+                                                tint = MehfilTextMuted,
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clickable { onDeleteRecentSearch(term) }
+                                            )
+                                        },
+                                        colors = AssistChipDefaults.assistChipColors(
+                                            containerColor = MehfilSurfaceDark
+                                        ),
+                                        border = null,
+                                        modifier = Modifier.height(48.dp)
+                                    )
                                 }
                             }
                         }
                     }
+                }
+
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "Browse Moods & Genres",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MehfilTextPrimary
+                        )
+                        val colors = listOf(
+                            Color(0xFF423175) to Color(0xFF211C3D),
+                            Color(0xFF1F4C46) to Color(0xFF142429),
+                            Color(0xFF243B64) to Color(0xFF151C2E),
+                            Color(0xFF512D5D) to Color(0xFF21162C)
+                        )
+                        discoverMoods.chunked(2).forEachIndexed { rowIdx, pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                pair.forEachIndexed { colIdx, tag ->
+                                    val (c1, c2) = colors[(rowIdx * 2 + colIdx) % colors.size]
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(74.dp)
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(Brush.linearGradient(listOf(c1, c2)))
+                                            .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(18.dp))
+                                            .clickable {
+                                                selectedFilter = "All"
+                                                onSubmitSearch(tag)
+                                            }
+                                            .padding(horizontal = 16.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        Text(
+                                            text = tag,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MehfilTextPrimary
+                                        )
+                                    }
+                                }
+                            }
+                            if (rowIdx < discoverMoods.chunked(2).lastIndex) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            return@Column
+        }
+
+        if (!errorMessage.isNullOrBlank() && results.isEmpty) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(text = errorMessage, color = MehfilTextSecondary)
+            }
+            return@Column
+        }
+
+        if (results.isEmpty) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "No results found for \"$query\"",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MehfilTextSecondary
+                )
+            }
+            return@Column
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                top = 4.dp,
+                bottom = bottomPadding.calculateBottomPadding() + 28.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (results.tracks.isNotEmpty() && (selectedFilter == "All" || selectedFilter == "Songs")) {
+                item {
+                    Text(
+                        text = "Songs",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MehfilTextPrimary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                    )
+                }
+                items(results.tracks, key = { "tr_${it.id}" }) { track ->
+                    val isCurrent = playbackState.currentTrack?.id == track.id
+                    EditorialTrackRow(
+                        track = track,
+                        isCurrent = isCurrent,
+                        isPlaying = isCurrent && playbackState.isPlaying,
+                        onRowClick = { onPlayTrack(track, results.tracks) },
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                }
+            }
+
+            if (results.albums.isNotEmpty() && (selectedFilter == "All" || selectedFilter == "Albums")) {
+                item {
+                    SectionCardRow(
+                        title = "Albums",
+                        items = results.albums,
+                        onCardClick = onCardClick
+                    )
+                }
+            }
+
+            if (results.artists.isNotEmpty() && (selectedFilter == "All" || selectedFilter == "Artists")) {
+                item {
+                    SectionCardRow(
+                        title = "Artists",
+                        items = results.artists,
+                        onCardClick = onCardClick
+                    )
+                }
+            }
+
+            if (results.playlists.isNotEmpty() && selectedFilter == "All") {
+                item {
+                    SectionCardRow(
+                        title = "Playlists",
+                        items = results.playlists,
+                        onCardClick = onCardClick
+                    )
                 }
             }
         }
@@ -386,71 +453,28 @@ fun SearchScreen(
 }
 
 @Composable
-private fun TopResultCard(
-    track: Track?,
-    albumTitle: String?,
-    albumSubtitle: String?,
-    albumArtwork: String?,
-    artistName: String?,
-    artistArtwork: String?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+private fun SectionCardRow(
+    title: String,
+    items: List<MediaCardItem>,
+    onCardClick: (MediaCardItem) -> Unit
 ) {
-    val songPalette = LocalSongPalette.current
-    val title = track?.title ?: albumTitle ?: artistName ?: ""
-    val subtitle = when {
-        track != null -> "Song  •  ${track.artist}"
-        albumTitle != null -> "Album  •  ${albumSubtitle.orEmpty()}"
-        else -> "Artist"
-    }
-    val art = track?.artworkUrl ?: albumArtwork ?: artistArtwork
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(Color(0xB8181820))
-            .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick)
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Column(
+        modifier = Modifier.padding(top = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        MehfilArtwork(
-            url = art,
-            contentDescription = title,
-            modifier = Modifier.size(76.dp),
-            shape = if (artistName != null && track == null && albumTitle == null) CircleShape else RoundedCornerShape(16.dp)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = MehfilTextPrimary,
+            modifier = Modifier.padding(horizontal = 20.dp)
         )
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                color = MehfilTextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MehfilTextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(songPalette.accent),
-            contentAlignment = Alignment.Center
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = "Play top result",
-                tint = songPalette.onAccent
-            )
+            items(items, key = { "${title}_${it.id}" }) { item ->
+                NaadaShelfCard(item = item, onClick = { onCardClick(item) })
+            }
         }
     }
 }

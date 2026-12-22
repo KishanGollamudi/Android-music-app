@@ -2,8 +2,15 @@
 <resources>
 
     <style name="Theme.MyApplication" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FF141218</item>
+        <item name="android:windowBackground">#FF12131A</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="Theme.Naada.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#FF12131A</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_naada_splash_mark</item>
+        <item name="windowSplashScreenIconBackgroundColor">#FF151821</item>
+        <item name="postSplashScreenTheme">@style/Theme.MyApplication</item>
     </style>
 </resources>

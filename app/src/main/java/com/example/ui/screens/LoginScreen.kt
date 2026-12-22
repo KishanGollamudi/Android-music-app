@@ -1,34 +1,27 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -48,272 +41,201 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.data.local.SecureSessionStore
-import com.example.ui.AuthUiState
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.ui.components.NaadaMark
+import com.example.ui.components.NaadaWordmark
 import com.example.ui.theme.LocalSongPalette
 import com.example.ui.theme.MehfilCanvasDark
 import com.example.ui.theme.MehfilError
 import com.example.ui.theme.MehfilHairlineBorder
-import com.example.ui.theme.MehfilSurfaceElevated
+import com.example.ui.theme.MehfilSurfaceDark
+import com.example.ui.theme.MehfilTextMuted
 import com.example.ui.theme.MehfilTextPrimary
 import com.example.ui.theme.MehfilTextSecondary
 
 @Composable
 fun LoginScreen(
-    authState: AuthUiState.Unauthenticated,
-    defaultServerUrl: String,
-    onLogin: (username: String, password: String, isRegister: Boolean, serverUrl: String?) -> Unit
+    isLoading: Boolean,
+    errorMessage: String?,
+    onLogin: (String, String) -> Unit,
+    onContinueAsGuest: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val songPalette = LocalSongPalette.current
+    val palette = LocalSongPalette.current
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
-    var isRegisterMode by remember { mutableStateOf(false) }
-    var showServerField by remember { mutableStateOf(false) }
-    var serverUrl by remember(defaultServerUrl) {
-        mutableStateOf(defaultServerUrl.ifBlank { SecureSessionStore.DEFAULT_BASE_URL })
-    }
+    var passwordVisible by remember { mutableStateOf(false) }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .background(MehfilCanvasDark)
             .background(
-                Brush.radialGradient(
+                Brush.verticalGradient(
                     colors = listOf(
-                        songPalette.accent.copy(alpha = 0.24f),
-                        songPalette.ambientTop.copy(alpha = 0.45f),
-                        Color.Transparent
-                    ),
-                    center = Offset(300f, 180f),
-                    radius = 1100f
+                        palette.ambientTop.copy(alpha = 0.65f),
+                        MehfilCanvasDark,
+                        MehfilCanvasDark
+                    )
                 )
             )
-            .safeDrawingPadding()
-            .imePadding(),
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .testTag("login_screen"),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 440.dp)
                 .fillMaxWidth()
+                .widthIn(max = 420.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 24.dp),
+                .padding(horizontal = 24.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f))
-                    .border(1.dp, MehfilHairlineBorder, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = "Mehfil Emblem",
-                    tint = MehfilTextPrimary,
-                    modifier = Modifier.size(34.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            Text(
-                text = "Mehfil",
-                style = MaterialTheme.typography.displaySmall,
-                color = MehfilTextPrimary
-            )
+            NaadaMark(size = 82.dp)
+            Spacer(modifier = Modifier.height(14.dp))
+            NaadaWordmark(showMark = false, fontSize = 36.sp)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Your private lounge for lossless melodies, moods & live radio.",
+                text = stringResource(R.string.splash_tagline),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MehfilTextSecondary,
-                textAlign = TextAlign.Center
+                color = MehfilTextSecondary
             )
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(34.dp))
 
-            Column(
+            val fieldColors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = palette.accent,
+                unfocusedBorderColor = MehfilHairlineBorder,
+                focusedContainerColor = MehfilSurfaceDark,
+                unfocusedContainerColor = MehfilSurfaceDark,
+                focusedTextColor = MehfilTextPrimary,
+                unfocusedTextColor = MehfilTextPrimary,
+                cursorColor = palette.accent
+            )
+
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it },
+                label = { Text("Username") },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Person, contentDescription = null, tint = MehfilTextSecondary)
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xB817171C))
-                    .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(24.dp))
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .testTag("login_username_input")
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("Password") },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = MehfilTextSecondary)
+                },
+                trailingIcon = {
+                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                        Icon(
+                            imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                            tint = MehfilTextSecondary
+                        )
+                    }
+                },
+                singleLine = true,
+                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (username.isNotBlank() && password.isNotBlank() && !isLoading) {
+                            onLogin(username, password)
+                        }
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("login_password_input")
+            )
+
+            if (!errorMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MehfilError,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            Button(
+                onClick = { onLogin(username, password) },
+                enabled = username.isNotBlank() && password.isNotBlank() && !isLoading,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.accent,
+                    contentColor = palette.onAccent
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("login_submit_button")
             ) {
-                // Mode Pill Switcher
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MehfilSurfaceElevated)
-                        .padding(4.dp)
-                ) {
-                    listOf(false to "Sign In", true to "Create Account").forEach { (reg, label) ->
-                        val active = isRegisterMode == reg
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(if (active) songPalette.accent else Color.Transparent)
-                                .clickable { isRegisterMode = reg },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (active) songPalette.onAccent else MehfilTextSecondary
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("Username or Email") },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.Person, contentDescription = null)
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Email,
-                        imeAction = ImeAction.Next
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFFE8E8EE),
-                        unfocusedBorderColor = MehfilHairlineBorder,
-                        focusedTextColor = MehfilTextPrimary,
-                        unfocusedTextColor = MehfilTextPrimary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("login_username_input")
-                )
-
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Password") },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.Lock, contentDescription = null)
-                    },
-                    trailingIcon = {
-                        IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(
-                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = if (showPassword) "Hide password" else "Show password"
-                            )
-                        }
-                    },
-                    singleLine = true,
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (!authState.isLoading) {
-                                onLogin(username, password, isRegisterMode, serverUrl)
-                            }
-                        }
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFFE8E8EE),
-                        unfocusedBorderColor = MehfilHairlineBorder,
-                        focusedTextColor = MehfilTextPrimary,
-                        unfocusedTextColor = MehfilTextPrimary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("login_password_input")
-                )
-
-                AnimatedVisibility(visible = showServerField) {
-                    OutlinedTextField(
-                        value = serverUrl,
-                        onValueChange = { serverUrl = it },
-                        label = { Text("Mehfil Server URL") },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.Public, contentDescription = null)
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color(0xFFE8E8EE),
-                            unfocusedBorderColor = MehfilHairlineBorder,
-                            focusedTextColor = MehfilTextPrimary,
-                            unfocusedTextColor = MehfilTextPrimary
-                        ),
-                        modifier = Modifier.fillMaxWidth()
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = palette.onAccent,
+                        strokeWidth = 2.dp
                     )
-                }
-
-                if (!authState.error.isNullOrBlank()) {
+                } else {
                     Text(
-                        text = authState.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MehfilError,
-                        modifier = Modifier.padding(horizontal = 4.dp)
+                        text = "Sign in to Naada",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                     )
-                }
-
-                Button(
-                    onClick = { onLogin(username, password, isRegisterMode, serverUrl) },
-                    enabled = !authState.isLoading,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = songPalette.accent,
-                        contentColor = songPalette.onAccent
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("login_submit_button")
-                ) {
-                    if (authState.isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = songPalette.onAccent,
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text("Connecting…")
-                    } else {
-                        Text(
-                            text = if (isRegisterMode) "Create Account" else "Enter Mehfil",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            TextButton(onClick = { showServerField = !showServerField }) {
+            TextButton(
+                onClick = onContinueAsGuest,
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("login_guest_button")
+            ) {
                 Text(
-                    text = if (showServerField) "Hide server endpoint" else "Server: mehfil-fm.onrender.com",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "Explore without signing in",
                     color = MehfilTextSecondary
                 )
             }
+
+            Spacer(modifier = Modifier.height(28.dp))
+
+            Text(
+                text = stringResource(R.string.creator_attribution),
+                style = MaterialTheme.typography.labelSmall,
+                color = MehfilTextMuted
+            )
         }
     }
 }

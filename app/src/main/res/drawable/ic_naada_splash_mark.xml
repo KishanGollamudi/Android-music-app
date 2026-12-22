@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Upper damru drum half (rounded trapezoid) -->
+    <path
+        android:pathData="M43.5,31 L64.5,31 C67.2,31 68.7,34.0 67.3,36.3 L58.6,50.7 C58.3,51.2 57.7,51.5 57.1,51.5 L50.9,51.5 C50.3,51.5 49.7,51.2 49.4,50.7 L40.7,36.3 C39.3,34.0 40.8,31 43.5,31 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="30"
+                android:endX="80"
+                android:endY="78">
+                <item android:color="#FF9D8DF1" android:offset="0.0" />
+                <item android:color="#FF7CE7C7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Lower damru drum half (rounded trapezoid) -->
+    <path
+        android:pathData="M50.9,56.5 L57.1,56.5 C57.7,56.5 58.3,56.8 58.6,57.3 L67.3,71.7 C68.7,74.0 67.2,77 64.5,77 L43.5,77 C40.8,77 39.3,74.0 40.7,71.7 L49.4,57.3 C49.7,56.8 50.3,56.5 50.9,56.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="30"
+                android:endX="80"
+                android:endY="78">
+                <item android:color="#FF9D8DF1" android:offset="0.0" />
+                <item android:color="#FF7CE7C7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Minimal waist binding band -->
+    <path
+        android:pathData="M48.5,52.8 L59.5,52.8 C60.2,52.8 60.8,53.3 60.8,54 C60.8,54.7 60.2,55.2 59.5,55.2 L48.5,55.2 C47.8,55.2 47.2,54.7 47.2,54 C47.2,53.3 47.8,52.8 48.5,52.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="46"
+                android:startY="52"
+                android:endX="62"
+                android:endY="56">
+                <item android:color="#FF9D8DF1" android:offset="0.0" />
+                <item android:color="#FF7CE7C7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Left striker cord & bead -->
+    <path
+        android:pathData="M45.2,54 L38.6,54"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:strokeColor="#FF9D8DF1" />
+    <path
+        android:pathData="M36.5,51.6 A2.4,2.4 0 1,0 36.5,56.4 A2.4,2.4 0 1,0 36.5,51.6 Z"
+        android:fillColor="#FF9D8DF1" />
+
+    <!-- Right striker cord & bead -->
+    <path
+        android:pathData="M62.8,54 L69.4,54"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:strokeColor="#FF7CE7C7" />
+    <path
+        android:pathData="M71.5,51.6 A2.4,2.4 0 1,0 71.5,56.4 A2.4,2.4 0 1,0 71.5,51.6 Z"
+        android:fillColor="#FF7CE7C7" />
+
+    <!-- Left resonance arcs -->
+    <path
+        android:pathData="M32.8,43.0 Q27.8,54 32.8,65.0"
+        android:strokeWidth="2.3"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="28"
+                android:startY="42"
+                android:endX="34"
+                android:endY="66">
+                <item android:color="#FF9D8DF1" android:offset="0.0" />
+                <item android:color="#FF89B9DD" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M27.8,38.0 Q21.2,54 27.8,70.0"
+        android:strokeWidth="2.1"
+        android:strokeLineCap="round"
+        android:strokeAlpha="0.82"
+        android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="22"
+                android:startY="38"
+                android:endX="29"
+                android:endY="70">
+                <item android:color="#FF9D8DF1" android:offset="0.0" />
+                <item android:color="#FF89B9DD" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Right resonance arcs -->
+    <path
+        android:pathData="M75.2,43.0 Q80.2,54 75.2,65.0"
+        android:strokeWidth="2.3"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="74"
+                android:startY="42"
+                android:endX="80"
+                android:endY="66">
+                <item android:color="#FF8AD0D1" android:offset="0.0" />
+                <item android:color="#FF7CE7C7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M80.2,38.0 Q86.8,54 80.2,70.0"
+        android:strokeWidth="2.1"
+        android:strokeLineCap="round"
+        android:strokeAlpha="0.82"
+        android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="79"
+                android:startY="38"
+                android:endX="86"
+                android:endY="70">
+                <item android:color="#FF8AD0D1" android:offset="0.0" />
+                <item android:color="#FF7CE7C7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

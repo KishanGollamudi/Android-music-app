@@ -55,6 +55,9 @@ class NaadaRepository(
         return api.search(trimmed)
     }
 
+    /** Silent search used by in-app playback fallback without polluting search history. */
+    suspend fun searchSilent(query: String): Result<SearchResults> = api.search(query.trim())
+
     suspend fun fetchAlbum(id: String): Result<DetailCollection> = api.fetchAlbum(id)
     suspend fun fetchPlaylist(id: String): Result<DetailCollection> = api.fetchPlaylist(id)
     suspend fun fetchArtist(id: String): Result<DetailCollection> = api.fetchArtist(id)

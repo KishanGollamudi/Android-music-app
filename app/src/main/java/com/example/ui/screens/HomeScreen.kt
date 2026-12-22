@@ -718,13 +718,39 @@ fun EditorialTrackRow(
             } else {
                 track.artist
             }
-            Text(
-                text = meta,
-                style = MaterialTheme.typography.bodySmall,
-                color = MehfilTextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MehfilTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (track.isNativeStream) {
+                    Text(
+                        text = "Native",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.2.sp
+                        ),
+                        color = palette.accentSecondary,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.accentSecondary.copy(alpha = 0.14f))
+                            .border(
+                                width = 0.5.dp,
+                                color = palette.accentSecondary.copy(alpha = 0.35f),
+                                shape = CircleShape
+                            )
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.width(8.dp))
         Box(

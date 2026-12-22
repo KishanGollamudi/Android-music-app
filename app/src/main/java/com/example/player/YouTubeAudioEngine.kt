@@ -293,6 +293,8 @@ class YouTubeAudioEngine {
         fun onError(code: Int, videoId: String?) {
             val resolvedId = videoId?.takeIf { it.isNotBlank() } ?: currentVideoId
             mainHandler.post {
+                // Treat 101/150/152/153 as embed-blocked so the controller silently falls back
+                // to a playable native ExoPlayer match or skips without ever launching YouTube.
                 if (code == 101 || code == 150 || code == 152 || code == 153) {
                     listener?.onYouTubeEmbedBlocked(resolvedId, code)
                 } else {

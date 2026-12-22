@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AssistChip
@@ -40,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -99,6 +101,8 @@ fun SearchScreen(
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onCardClick: (MediaCardItem) -> Unit,
+    nativeOnly: Boolean = false,
+    onToggleNativeOnly: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSongPalette.current
@@ -156,11 +160,47 @@ fun SearchScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Horizontal filter chips
+        // Horizontal filter chips (including Native ExoPlayer toggle)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            item(key = "native_only_chip") {
+                FilterChip(
+                    selected = nativeOnly,
+                    onClick = onToggleNativeOnly,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = if (nativeOnly) palette.onAccent else palette.accentSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Native Only",
+                            fontWeight = if (nativeOnly) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    shape = CircleShape,
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = palette.accentSecondary,
+                        selectedLabelColor = palette.onAccent,
+                        containerColor = MehfilSurfaceDark,
+                        labelColor = palette.accentSecondary
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = nativeOnly,
+                        borderColor = palette.accentSecondary.copy(alpha = 0.4f),
+                        selectedBorderColor = Color.Transparent
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("search_native_only_chip")
+                )
+            }
             items(searchFilterTabs) { label ->
                 val selected = selectedFilter == label
                 FilterChip(
@@ -180,7 +220,7 @@ fun SearchScreen(
                         labelColor = MehfilTextSecondary
                     ),
                     border = null,
-                    modifier = Modifier.height(44.dp)
+                    modifier = Modifier.height(48.dp)
                 )
             }
         }
@@ -390,6 +430,12 @@ fun SearchScreen(
             return@Column
         }
 
+        val visibleTracks = if (nativeOnly) {
+            results.tracks.filter { it.isNativeStream }
+        } else {
+            results.tracks
+        }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
@@ -398,24 +444,57 @@ fun SearchScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (results.tracks.isNotEmpty() && (selectedFilter == "All" || selectedFilter == "Songs")) {
+            if ((selectedFilter == "All" || selectedFilter == "Songs") && visibleTracks.isNotEmpty()) {
                 item {
-                    Text(
-                        text = "Songs",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MehfilTextPrimary,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (nativeOnly) "Native Songs (ExoPlayer)" else "Songs",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MehfilTextPrimary
+                        )
+                        if (nativeOnly && visibleTracks.size < results.tracks.size) {
+                            Text(
+                                text = "${visibleTracks.size}/${results.tracks.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accentSecondary
+                            )
+                        }
+                    }
                 }
-                items(results.tracks, key = { "tr_${it.id}" }) { track ->
+                items(visibleTracks, key = { "tr_${it.id}" }) { track ->
                     val isCurrent = playbackState.currentTrack?.id == track.id
                     EditorialTrackRow(
                         track = track,
                         isCurrent = isCurrent,
                         isPlaying = isCurrent && playbackState.isPlaying,
-                        onRowClick = { onPlayTrack(track, results.tracks) },
+                        onRowClick = { onPlayTrack(track, visibleTracks) },
                         modifier = Modifier.padding(horizontal = 20.dp)
                     )
+                }
+            } else if (nativeOnly && (selectedFilter == "All" || selectedFilter == "Songs") && results.tracks.isNotEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "No native ExoPlayer tracks in this result set.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MehfilTextSecondary
+                        )
+                        TextButton(onClick = onToggleNativeOnly) {
+                            Text("Show all results", color = palette.accent)
+                        }
+                    }
                 }
             }
 

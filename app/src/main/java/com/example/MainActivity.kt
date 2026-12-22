@@ -1,10 +1,8 @@
 package com.example
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -39,7 +37,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -121,6 +118,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
     val searchError by viewModel.searchError.collectAsStateWithLifecycle()
+    val nativeOnlyFilter by viewModel.nativeOnlyFilter.collectAsStateWithLifecycle()
     val detailCollection by viewModel.detailCollection.collectAsStateWithLifecycle()
     val detailLoading by viewModel.detailLoading.collectAsStateWithLifecycle()
     val detailError by viewModel.detailError.collectAsStateWithLifecycle()
@@ -145,21 +143,10 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
         }
     }
 
-    // Listen for hybrid playback UI events — especially YouTube error 101/150/152/153 embed restrictions!
+    // Listen for non-blocking playback status/skip messages (never launches external YouTube).
     LaunchedEffect(Unit) {
         viewModel.playbackEvents.collect { event ->
             when (event) {
-                is PlaybackUiEvent.EmbedBlocked -> {
-                    val result = snackbarHostState.showSnackbar(
-                        message = "\"${event.trackTitle}\" blocks embedded playback (Error ${event.errorCode}).",
-                        actionLabel = "Open on YouTube",
-                        withDismissAction = true,
-                        duration = SnackbarDuration.Long
-                    )
-                    if (result == SnackbarResult.ActionPerformed) {
-                        openYouTubeWatch(context, event.videoId)
-                    }
-                }
                 is PlaybackUiEvent.Message -> {
                     snackbarHostState.showSnackbar(
                         message = event.text,
@@ -324,7 +311,9 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
                                 onToggleLike = { viewModel.toggleLike(it) },
                                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
-                                onCardClick = { viewModel.openCard(it) }
+                                onCardClick = { viewModel.openCard(it) },
+                                nativeOnly = nativeOnlyFilter,
+                                onToggleNativeOnly = { viewModel.toggleNativeOnlyFilter() }
                             )
                             NavTab.LIBRARY -> LibraryScreen(
                                 likedTracks = likedTracks,
@@ -396,8 +385,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                 onToggleLike = { viewModel.toggleLike(it) },
                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
                 onSelectQueueTrack = { viewModel.playTrack(it, playbackState.queue) },
-                onRemoveFromQueue = { viewModel.playbackController.removeFromQueue(it) },
-                onOpenOnYouTube = { videoId -> openYouTubeWatch(context, videoId) }
+                onRemoveFromQueue = { viewModel.playbackController.removeFromQueue(it) }
             )
         }
 
@@ -423,17 +411,5 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
         ) {
             NaadaSplashScreen(isWakingServer = isWakingServer)
         }
-    }
-}
-
-private fun openYouTubeWatch(context: android.content.Context, videoId: String) {
-    runCatching {
-        val intent = Intent(
-            Intent.ACTION_VIEW,
-            Uri.parse("https://www.youtube.com/watch?v=${Uri.encode(videoId)}")
-        ).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
     }
 }

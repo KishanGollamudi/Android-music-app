@@ -12,7 +12,13 @@ data class Track(
     val durationMs: Long = 0L,
     val source: String = "jiosaavn",
     val lyrics: String? = null
-)
+) {
+    /** True when the track is expected to stream natively via ExoPlayer (non-YouTube fallback catalog). */
+    val isNativeStream: Boolean
+        get() = !id.startsWith("deezer__") &&
+            !source.equals("deezer", ignoreCase = true) &&
+            !source.equals("youtube", ignoreCase = true)
+}
 
 @Immutable
 data class MediaCardItem(
@@ -104,12 +110,6 @@ data class PlaybackState(
 )
 
 sealed interface PlaybackUiEvent {
-    data class EmbedBlocked(
-        val videoId: String,
-        val trackTitle: String,
-        val errorCode: Int
-    ) : PlaybackUiEvent
-
     data class Message(val text: String) : PlaybackUiEvent
 }
 

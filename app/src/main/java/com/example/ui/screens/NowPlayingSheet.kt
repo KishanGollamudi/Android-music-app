@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -105,7 +104,6 @@ fun NowPlayingSheet(
     onAddToQueue: (Track) -> Unit,
     onSelectQueueTrack: (Track) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
-    onOpenOnYouTube: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onDismiss() }
@@ -119,13 +117,7 @@ fun NowPlayingSheet(
     var lyricsExpanded by remember { mutableStateOf(false) }
 
     fun shareCurrentTrack() {
-        val shareText = buildString {
-            append("Listening to ${track.title} by ${track.artist} on Naada")
-            val vid = playbackState.activeYouTubeVideoId
-            if (!vid.isNullOrBlank()) {
-                append("\nhttps://www.youtube.com/watch?v=$vid")
-            }
-        }
+        val shareText = "Listening to ${track.title} by ${track.artist} on Naada"
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, shareText)
@@ -201,9 +193,17 @@ fun NowPlayingSheet(
                         color = MehfilTextPrimary
                     )
                     Text(
-                        text = if (playbackState.activeEngine == ActiveEngine.YOUTUBE) "via YouTube" else "Naada Audio",
+                        text = if (playbackState.activeEngine == ActiveEngine.EXOPLAYER) {
+                            "Native Audio • ExoPlayer"
+                        } else {
+                            "Naada Audio"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MehfilTextSecondary
+                        color = if (playbackState.activeEngine == ActiveEngine.EXOPLAYER) {
+                            palette.accentSecondary
+                        } else {
+                            MehfilTextSecondary
+                        }
                     )
                 }
 
@@ -223,22 +223,6 @@ fun NowPlayingSheet(
                         onDismissRequest = { menuExpanded = false },
                         modifier = Modifier.background(MehfilSurfaceDark)
                     ) {
-                        if (!playbackState.activeYouTubeVideoId.isNullOrBlank()) {
-                            DropdownMenuItem(
-                                text = { Text("Open on YouTube", color = MehfilTextPrimary) },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.OpenInNew,
-                                        contentDescription = null,
-                                        tint = palette.accent
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onOpenOnYouTube(playbackState.activeYouTubeVideoId)
-                                }
-                            )
-                        }
                         DropdownMenuItem(
                             text = { Text("Add to Queue", color = MehfilTextPrimary) },
                             leadingIcon = {

@@ -109,6 +109,9 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
     private val _searchError = MutableStateFlow<String?>(null)
     val searchError: StateFlow<String?> = _searchError.asStateFlow()
 
+    private val _nativeOnlyFilter = MutableStateFlow(false)
+    val nativeOnlyFilter: StateFlow<Boolean> = _nativeOnlyFilter.asStateFlow()
+
     private val _detailCollection = MutableStateFlow<DetailCollection?>(null)
     val detailCollection: StateFlow<DetailCollection?> = _detailCollection.asStateFlow()
 
@@ -330,6 +333,10 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteRecentSearch(query: String) {
         viewModelScope.launch { repository.deleteRecentSearch(query) }
+    }
+
+    fun toggleNativeOnlyFilter() {
+        _nativeOnlyFilter.value = !_nativeOnlyFilter.value
     }
 
     fun openCard(item: MediaCardItem) {

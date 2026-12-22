@@ -61,6 +61,10 @@ class NaadaPlaybackController(
     @Volatile
     private var usingYouTube: Boolean = false
 
+    // Guards against repeating silent fallback lookups or infinitely looping unavailable queues.
+    private val fallbackAttemptedIds = mutableSetOf<String>()
+    private var consecutiveUnavailableSkips: Int = 0
+
     private val exoListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (!usingYouTube) {
@@ -73,6 +77,7 @@ class NaadaPlaybackController(
             when (playbackState) {
                 Player.STATE_BUFFERING -> _state.update { it.copy(isBuffering = true) }
                 Player.STATE_READY -> {
+                    consecutiveUnavailableSkips = 0
                     val dur = mediaController?.duration?.takeIf { it > 0L } ?: _state.value.durationMs
                     _state.update {
                         it.copy(
@@ -166,7 +171,11 @@ class NaadaPlaybackController(
     /**
      * Plays [track] with strict mutual exclusion across ExoPlayer, YouTube, and in-flight /stream jobs.
      */
-    fun playTrack(track: Track, newQueue: List<Track>? = null) {
+    fun playTrack(track: Track, newQueue: List<Track>? = null, isUnavailableSkip: Boolean = false) {
+        if (!isUnavailableSkip) {
+            fallbackAttemptedIds.clear()
+            consecutiveUnavailableSkips = 0
+        }
         // 1. Cancel any in-flight stream resolution or lyrics job.
         resolveJob?.cancel()
         resolveJob = null
@@ -371,12 +380,12 @@ class NaadaPlaybackController(
         scope.launch { repository.setRepeat(next) }
     }
 
-    fun skipNext(autoAdvanced: Boolean = false) {
+    fun skipNext(autoAdvanced: Boolean = false, isUnavailableSkip: Boolean = false) {
         val current = _state.value
         val queue = current.queue
         if (queue.isEmpty()) return
 
-        if (autoAdvanced && current.repeatMode == RepeatMode.ONE && current.currentTrack != null) {
+        if (autoAdvanced && !isUnavailableSkip && current.repeatMode == RepeatMode.ONE && current.currentTrack != null) {
             seekTo(0L)
             if (usingYouTube) youTubeEngine.play() else mediaController?.play()
             return
@@ -394,7 +403,7 @@ class NaadaPlaybackController(
                 return
             }
         }
-        playTrack(queue[nextIdx], queue)
+        playTrack(queue[nextIdx], queue, isUnavailableSkip = isUnavailableSkip)
     }
 
     fun skipPrevious() {
@@ -441,6 +450,9 @@ class NaadaPlaybackController(
             skipNext(autoAdvanced = true)
             return
         }
+        if (isPlaying) {
+            consecutiveUnavailableSkips = 0
+        }
         _state.update {
             it.copy(
                 isPlaying = isPlaying,
@@ -461,37 +473,129 @@ class NaadaPlaybackController(
 
     override fun onYouTubeEmbedBlocked(videoId: String, errorCode: Int) {
         if (!usingYouTube) return
-        val title = _state.value.currentTrack?.title.orEmpty().ifBlank { "This track" }
-        youTubeEngine.pause()
+        val failedTrack = _state.value.currentTrack
+        youTubeEngine.stop()
+        usingYouTube = false
+
         _state.update {
             it.copy(
                 isPlaying = false,
-                isBuffering = false,
-                activeYouTubeVideoId = videoId,
-                errorMessage = "Embedded playback restricted (Error $errorCode)"
+                isBuffering = true,
+                activeEngine = ActiveEngine.NONE,
+                activeYouTubeVideoId = null,
+                errorMessage = null
             )
         }
-        _events.tryEmit(
-            PlaybackUiEvent.EmbedBlocked(
-                videoId = videoId,
-                trackTitle = title,
-                errorCode = errorCode
-            )
-        )
+
+        if (failedTrack == null || failedTrack.id in fallbackAttemptedIds) {
+            skipUnavailableAndToast(failedTrack?.id)
+            return
+        }
+
+        fallbackAttemptedIds.add(failedTrack.id)
+        resolveJob?.cancel()
+        resolveJob = scope.launch {
+            val query = "${failedTrack.title} ${failedTrack.artist}".trim()
+            val candidate = repository.searchSilent(query)
+                .getOrNull()
+                ?.tracks
+                ?.filter { it.isNativeStream && it.id != failedTrack.id && it.id !in fallbackAttemptedIds }
+                ?.let { pool -> pickBestNativeMatch(failedTrack, pool) }
+
+            if (_state.value.currentTrack?.id != failedTrack.id) return@launch
+
+            if (candidate != null) {
+                fallbackAttemptedIds.add(candidate.id)
+                val resolution = repository.resolveStream(candidate.id).getOrNull()
+                if (_state.value.currentTrack?.id != failedTrack.id) return@launch
+
+                if (resolution is StreamResolution.DirectAudio) {
+                    _state.update { current ->
+                        val updatedQueue = current.queue.map { q ->
+                            if (q.id == failedTrack.id) candidate else q
+                        }
+                        current.copy(
+                            currentTrack = candidate,
+                            queue = updatedQueue,
+                            durationMs = if (candidate.durationMs > 0L) candidate.durationMs else current.durationMs
+                        )
+                    }
+                    playViaExoPlayer(candidate, resolution.url)
+                    return@launch
+                }
+            }
+
+            skipUnavailableAndToast(failedTrack.id)
+        }
     }
 
     override fun onYouTubeError(videoId: String, errorCode: Int) {
         if (!usingYouTube) return
-        youTubeEngine.pause()
-        _state.update {
-            it.copy(
-                isPlaying = false,
-                isBuffering = false,
-                errorMessage = "YouTube playback error ($errorCode)"
-            )
-        }
-        _events.tryEmit(PlaybackUiEvent.Message("Could not play audio stream (Error $errorCode)."))
+        val failedTrackId = _state.value.currentTrack?.id
+        youTubeEngine.stop()
+        usingYouTube = false
+        skipUnavailableAndToast(failedTrackId)
     }
+
+    private fun skipUnavailableAndToast(failedTrackId: String?) {
+        if (failedTrackId != null && _state.value.currentTrack?.id != failedTrackId) return
+        _events.tryEmit(PlaybackUiEvent.Message("Track unavailable in-app — skipping"))
+        consecutiveUnavailableSkips++
+
+        val queue = _state.value.queue
+        if (queue.size > 1 && consecutiveUnavailableSkips < queue.size) {
+            skipNext(autoAdvanced = true, isUnavailableSkip = true)
+        } else {
+            _state.update {
+                it.copy(
+                    isPlaying = false,
+                    isBuffering = false,
+                    activeEngine = ActiveEngine.NONE,
+                    activeYouTubeVideoId = null,
+                    errorMessage = "Track unavailable in-app."
+                )
+            }
+        }
+    }
+
+    private fun pickBestNativeMatch(target: Track, candidates: List<Track>): Track? {
+        if (candidates.isEmpty()) return null
+        val targetTitle = normalizeForMatch(target.title)
+        val targetTitleTokens = targetTitle.split(' ').filter { it.length >= 2 }.toSet()
+        val targetArtistTokens = normalizeForMatch(target.artist).split(' ').filter { it.length >= 2 }.toSet()
+
+        var bestTrack: Track? = null
+        var bestScore = 0
+
+        for (candidate in candidates) {
+            val candTitle = normalizeForMatch(candidate.title)
+            val candTitleTokens = candTitle.split(' ').filter { it.length >= 2 }.toSet()
+            val candArtistTokens = normalizeForMatch(candidate.artist).split(' ').filter { it.length >= 2 }.toSet()
+
+            var score = 0
+            when {
+                candTitle == targetTitle && targetTitle.isNotEmpty() -> score += 100
+                candTitle.contains(targetTitle) || targetTitle.contains(candTitle) -> score += 50
+            }
+            score += targetTitleTokens.intersect(candTitleTokens).size * 12
+            score += targetArtistTokens.intersect(candArtistTokens).size * 15
+
+            if (score > bestScore) {
+                bestScore = score
+                bestTrack = candidate
+            }
+        }
+
+        // Require at least a clear title match so we never substitute an unrelated song.
+        return if (bestScore >= 50) bestTrack else null
+    }
+
+    private fun normalizeForMatch(raw: String): String =
+        raw.lowercase()
+            .replace(Regex("\\(.*?\\)|\\[.*?\\]"), " ")
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
 
     fun release() {
         resolveJob?.cancel()

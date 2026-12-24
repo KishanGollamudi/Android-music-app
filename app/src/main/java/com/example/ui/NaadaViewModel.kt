@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.NaadaApplication
+import com.example.data.model.AddToPlaylistResult
 import com.example.data.model.DetailCollection
 import com.example.data.model.HomeShelf
 import com.example.data.model.MediaCardItem
@@ -13,6 +14,7 @@ import com.example.data.model.PlaybackState
 import com.example.data.model.PlaybackUiEvent
 import com.example.data.model.SearchResults
 import com.example.data.model.Track
+import com.example.data.model.UserPlaylist
 import com.example.data.model.UserSession
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.SongPalette
@@ -63,6 +65,12 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
     val likedIds: StateFlow<Set<String>> = likedTracks
         .map { list -> list.mapTo(hashSetOf()) { it.id } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val userPlaylists: StateFlow<List<UserPlaylist>> = repository.userPlaylistsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _playlistTargetTrack = MutableStateFlow<Track?>(null)
+    val playlistTargetTrack: StateFlow<Track?> = _playlistTargetTrack.asStateFlow()
 
     private val _songPalette = MutableStateFlow(SongPalette.NeutralFallback)
     val songPalette: StateFlow<SongPalette> = _songPalette.asStateFlow()
@@ -414,6 +422,66 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val liked = repository.toggleLike(track)
             _toastMessage.tryEmit(if (liked) "Saved to Liked Songs" else "Removed from Liked Songs")
+        }
+    }
+
+    fun openAddToPlaylist(track: Track) {
+        _playlistTargetTrack.value = track
+    }
+
+    fun dismissAddToPlaylist() {
+        _playlistTargetTrack.value = null
+    }
+
+    fun createPlaylist(name: String, description: String = "", addTrackAfter: Track? = null) {
+        viewModelScope.launch {
+            repository.createPlaylist(name, description)
+                .onSuccess { created ->
+                    if (addTrackAfter != null) {
+                        repository.addTrackToPlaylist(created.id, addTrackAfter)
+                        _playlistTargetTrack.value = null
+                        _toastMessage.tryEmit("Added to ${created.name}")
+                    } else {
+                        _toastMessage.tryEmit("Created \"${created.name}\"")
+                    }
+                }
+                .onFailure { err ->
+                    _toastMessage.tryEmit(err.message ?: "Could not create playlist")
+                }
+        }
+    }
+
+    fun renamePlaylist(playlistId: String, name: String, description: String = "") {
+        viewModelScope.launch {
+            repository.renamePlaylist(playlistId, name, description)
+                .onSuccess { _toastMessage.tryEmit("Updated \"$name\"") }
+                .onFailure { err -> _toastMessage.tryEmit(err.message ?: "Could not rename playlist") }
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        viewModelScope.launch {
+            repository.deletePlaylist(playlistId)
+            _toastMessage.tryEmit("Playlist deleted")
+        }
+    }
+
+    fun addTrackToPlaylist(playlist: UserPlaylist, track: Track) {
+        viewModelScope.launch {
+            val result = repository.addTrackToPlaylist(playlist.id, track)
+            _playlistTargetTrack.value = null
+            val message = when (result) {
+                AddToPlaylistResult.ADDED -> "Added to ${playlist.name}"
+                AddToPlaylistResult.ALREADY_EXISTS -> "Already in ${playlist.name}"
+            }
+            _toastMessage.tryEmit(message)
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        viewModelScope.launch {
+            repository.removeTrackFromPlaylist(playlistId, trackId)
+            _toastMessage.tryEmit("Removed from playlist")
         }
     }
 

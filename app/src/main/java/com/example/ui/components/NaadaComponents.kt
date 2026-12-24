@@ -27,11 +27,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.AddToQueue
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -143,6 +144,7 @@ fun NaadaTrackRow(
     onClick: () -> Unit,
     onToggleLike: () -> Unit,
     onAddToQueue: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSongPalette.current
@@ -205,13 +207,27 @@ fun NaadaTrackRow(
             )
         }
 
+        if (onAddToPlaylist != null) {
+            IconButton(
+                onClick = onAddToPlaylist,
+                modifier = Modifier.testTag("track_add_playlist_${track.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    contentDescription = "Add ${track.title} to playlist",
+                    tint = MehfilTextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
         if (onAddToQueue != null) {
             IconButton(onClick = onAddToQueue) {
                 Icon(
-                    imageVector = Icons.Rounded.PlaylistAdd,
+                    imageVector = Icons.Rounded.AddToQueue,
                     contentDescription = "Add ${track.title} to queue",
                     tint = MehfilTextSecondary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }

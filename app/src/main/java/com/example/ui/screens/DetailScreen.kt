@@ -61,6 +61,7 @@ fun DetailScreen(
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -221,7 +222,8 @@ fun DetailScreen(
                         isLiked = track.id in likedIds,
                         onClick = { onPlayTrack(track, collection.tracks) },
                         onToggleLike = { onToggleLike(track) },
-                        onAddToQueue = { onAddToQueue(track) }
+                        onAddToQueue = { onAddToQueue(track) },
+                        onAddToPlaylist = { onAddToPlaylist(track) }
                     )
                 }
             }

@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Single source of truth for playback inside Media3 ExoPlayer.
@@ -63,7 +64,11 @@ class NaadaPlaybackController(
     private var resolveJob: Job? = null
     private var lyricsJob: Job? = null
     private var progressJob: Job? = null
+    private var prefetchJob: Job? = null
 
+    private data class CachedDirectUrl(val url: String, val cachedAtMs: Long)
+
+    private val prefetchedNativeStreams = ConcurrentHashMap<String, CachedDirectUrl>()
     private var activeStreamSource: String = SOURCE_NONE
     private var activeVideoId: String? = null
     private val refreshedOnErrorIds = mutableSetOf<String>()
@@ -90,6 +95,7 @@ class NaadaPlaybackController(
                             errorMessage = null
                         )
                     }
+                    scheduleNextTrackPrefetch()
                 }
                 Player.STATE_ENDED -> {
                     Log.d(TAG, "ExoPlayer STATE_ENDED track='${_state.value.currentTrack?.title}' — advancing queue")
@@ -190,7 +196,8 @@ class NaadaPlaybackController(
         progressJob?.cancel()
         progressJob = scope.launch {
             while (isActive) {
-                delay(500L)
+                val interval = if (_state.value.isPlaying) 200L else 500L
+                delay(interval)
                 val current = _state.value
                 val controller = mediaController
                 if (controller != null && current.activeEngine == ActiveEngine.EXOPLAYER) {
@@ -213,6 +220,8 @@ class NaadaPlaybackController(
         resolveJob = null
         lyricsJob?.cancel()
         lyricsJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
         refreshedOnErrorIds.remove(track.id)
 
         // 2. Stop previous playback cleanly.
@@ -238,7 +247,8 @@ class NaadaPlaybackController(
                 activeEngine = ActiveEngine.NONE,
                 activeYouTubeVideoId = null,
                 lyrics = track.lyrics,
-                isLoadingLyrics = track.lyrics.isNullOrBlank(),
+                syncedLyrics = emptyList(),
+                isLoadingLyrics = true,
                 errorMessage = null
             )
         }
@@ -250,20 +260,34 @@ class NaadaPlaybackController(
             runCatching { repository.recordRecentTrack(track) }
         }
 
-        // Fetch lyrics in parallel without blocking audio resolution.
-        if (track.lyrics.isNullOrBlank()) {
-            lyricsJob = scope.launch {
-                val lyrics = repository.fetchLyrics(track.id)
-                if (_state.value.currentTrack?.id == track.id) {
-                    _state.update { it.copy(lyrics = lyrics, isLoadingLyrics = false) }
+        // Fetch time-synced LRCLib lyrics (with backend plain fallback) in parallel without blocking audio.
+        lyricsJob = scope.launch {
+            val payload = repository.fetchLyricsBundle(track)
+            if (_state.value.currentTrack?.id == track.id) {
+                _state.update {
+                    it.copy(
+                        lyrics = payload.plainLyrics ?: it.lyrics,
+                        syncedLyrics = payload.syncedLines,
+                        isLoadingLyrics = false
+                    )
                 }
             }
         }
 
-        // 3. Resolve stream: Priority 1 JioSaavn 302 -> ExoPlayer; Priority 2 NewPipeExtractor -> ExoPlayer.
+        // 3. Resolve stream: Priority 1 prefetched or JioSaavn 302 -> ExoPlayer; Priority 2 NewPipeExtractor -> ExoPlayer.
         resolveJob = scope.launch {
             val startedAtMs = System.currentTimeMillis()
             try {
+                // Use prefetched native stream URL immediately if still fresh.
+                val cachedNative = prefetchedNativeStreams[track.id]?.takeIf {
+                    System.currentTimeMillis() - it.cachedAtMs <= NATIVE_PREFETCH_TTL_MS
+                }
+                if (cachedNative != null) {
+                    Log.d(TAG, "source=$SOURCE_NATIVE_SAAVN (prefetch hit) track='${track.title}' resolveMs=0")
+                    playViaExoPlayer(track, cachedNative.url, SOURCE_NATIVE_SAAVN, null)
+                    return@launch
+                }
+
                 val backendResult = repository.resolveStream(track.id)
                 if (_state.value.currentTrack?.id != track.id) return@launch
 
@@ -271,6 +295,7 @@ class NaadaPlaybackController(
                 when (resolution) {
                     is StreamResolution.DirectAudio -> {
                         val elapsed = System.currentTimeMillis() - startedAtMs
+                        prefetchedNativeStreams[track.id] = CachedDirectUrl(resolution.url, System.currentTimeMillis())
                         Log.d(TAG, "source=$SOURCE_NATIVE_SAAVN track='${track.title}' resolveMs=$elapsed")
                         playViaExoPlayer(track, resolution.url, SOURCE_NATIVE_SAAVN, null)
                     }
@@ -390,6 +415,55 @@ class NaadaPlaybackController(
         controller.playWhenReady = true
         controller.play()
         Log.d(TAG, "ExoPlayer started source=$sourceTag track='${track.title}'")
+        scheduleNextTrackPrefetch()
+    }
+
+    /**
+     * Warms the next queued track's stream URL in the background on Dispatchers.IO so skipping
+     * or auto-advancing feels instantaneous.
+     */
+    private fun scheduleNextTrackPrefetch() {
+        val current = _state.value
+        val queue = current.queue
+        if (current.shuffleEnabled || queue.size <= 1) return
+
+        val nextIdx = when {
+            current.currentIndex + 1 < queue.size -> current.currentIndex + 1
+            current.repeatMode == RepeatMode.ALL -> 0
+            else -> return
+        }
+        val nextTrack = queue.getOrNull(nextIdx) ?: return
+        if (nextTrack.id == current.currentTrack?.id) return
+
+        val existingNative = prefetchedNativeStreams[nextTrack.id]
+        if (existingNative != null && System.currentTimeMillis() - existingNative.cachedAtMs <= NATIVE_PREFETCH_TTL_MS) {
+            return
+        }
+
+        prefetchJob?.cancel()
+        prefetchJob = scope.launch(Dispatchers.IO) {
+            try {
+                val res = repository.resolveStream(nextTrack.id).getOrNull()
+                when (res) {
+                    is StreamResolution.DirectAudio -> {
+                        prefetchedNativeStreams[nextTrack.id] = CachedDirectUrl(res.url, System.currentTimeMillis())
+                        Log.d(TAG, "Prefetch cached NATIVE_SAAVN for '${nextTrack.title}'")
+                    }
+                    is StreamResolution.YouTube -> {
+                        streamResolver.resolve(nextTrack.title, nextTrack.artist, res.videoId, forceRefresh = false)
+                        Log.d(TAG, "Prefetch warmed ON_DEVICE_NEWPIPE for '${nextTrack.title}'")
+                    }
+                    null -> {
+                        streamResolver.resolve(nextTrack.title, nextTrack.artist, null, forceRefresh = false)
+                        Log.d(TAG, "Prefetch attempted ON_DEVICE_NEWPIPE for '${nextTrack.title}'")
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                Log.d(TAG, "Prefetch skipped for '${nextTrack.title}': ${err.message}")
+            }
+        }
     }
 
     private fun showPlaybackFailure(userMessage: String, error: Throwable?) {
@@ -522,6 +596,7 @@ class NaadaPlaybackController(
         resolveJob?.cancel()
         lyricsJob?.cancel()
         progressJob?.cancel()
+        prefetchJob?.cancel()
         mediaController?.removeListener(exoListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
@@ -533,5 +608,6 @@ class NaadaPlaybackController(
         private const val SOURCE_NONE = "NONE"
         private const val SOURCE_NATIVE_SAAVN = "NATIVE_SAAVN"
         private const val SOURCE_ON_DEVICE_NEWPIPE = "ON_DEVICE_NEWPIPE"
+        private const val NATIVE_PREFETCH_TTL_MS = 30L * 60L * 1_000L
     }
 }

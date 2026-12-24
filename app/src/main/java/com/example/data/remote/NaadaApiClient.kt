@@ -125,7 +125,10 @@ private class PersistentCookieJar(
     }
 }
 
-class NaadaApiClient(private val sessionStore: SessionStore) {
+class NaadaApiClient(
+    private val sessionStore: SessionStore,
+    baseClient: OkHttpClient = OkHttpClient()
+) {
 
     private val baseUrl = SessionStore.DEFAULT_BASE_URL
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -151,19 +154,19 @@ class NaadaApiClient(private val sessionStore: SessionStore) {
         response
     }
 
-    val apiClient: OkHttpClient = OkHttpClient.Builder()
+    val apiClient: OkHttpClient = baseClient.newBuilder()
         .cookieJar(cookieJar)
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
         .addInterceptor(headerInterceptor)
         .build()
 
-    // Dedicated client strictly for GET /stream?id=<trackId> with manual redirect inspection.
-    private val streamRedirectClient: OkHttpClient = OkHttpClient.Builder()
+    // Dedicated derived client (shares ConnectionPool) strictly for GET /stream?id= manual redirects.
+    private val streamRedirectClient: OkHttpClient = baseClient.newBuilder()
         .cookieJar(cookieJar)
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .addInterceptor(headerInterceptor)

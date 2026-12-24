@@ -8,23 +8,36 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.example.data.local.NaadaDatabase
 import com.example.data.local.SessionStore
+import com.example.data.remote.LrcLibClient
 import com.example.data.remote.NaadaApiClient
 import com.example.data.repository.NaadaRepository
 import com.example.player.NaadaPlaybackController
+import com.example.player.OkHttpNewPipeDownloader
 import com.example.player.OnDeviceStreamResolver
 import com.example.ui.theme.DynamicColorEngine
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 class AppContainer(context: Context) {
+    // Shared OkHttp base client reusing a single TLS ConnectionPool & Dispatcher across the app.
+    val sharedOkHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
     val sessionStore = SessionStore(context)
     val database = NaadaDatabase.getInstance(context)
-    val apiClient = NaadaApiClient(sessionStore)
-    val repository = NaadaRepository(apiClient, sessionStore, database.naadaDao())
+    val apiClient = NaadaApiClient(sessionStore, sharedOkHttpClient)
+    val lrcLibClient = LrcLibClient(sharedOkHttpClient)
+    val repository = NaadaRepository(apiClient, sessionStore, database.naadaDao(), lrcLibClient)
 
-    private val imageOkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+    private val imageOkHttpClient = sharedOkHttpClient.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -47,7 +60,9 @@ class AppContainer(context: Context) {
         .build()
 
     val dynamicColorEngine = DynamicColorEngine(context, imageLoader)
-    val streamResolver = OnDeviceStreamResolver().apply {
+    val streamResolver = OnDeviceStreamResolver(
+        OkHttpNewPipeDownloader(OkHttpNewPipeDownloader.defaultClient(sharedOkHttpClient))
+    ).apply {
         runCatching { ensureInitialized() }
     }
     val playbackController = NaadaPlaybackController(

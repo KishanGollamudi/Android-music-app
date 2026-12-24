@@ -100,6 +100,7 @@ fun SearchScreen(
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit = {},
     onCardClick: (MediaCardItem) -> Unit,
     nativeOnly: Boolean = false,
     onToggleNativeOnly: () -> Unit = {},
@@ -483,6 +484,8 @@ fun SearchScreen(
                         isCurrent = isCurrent,
                         isPlaying = isCurrent && playbackState.isPlaying,
                         onRowClick = { onPlayTrack(track, visibleTracks) },
+                        onAddToPlaylist = { onAddToPlaylist(track) },
+                        onAddToQueue = { onAddToQueue(track) },
                         modifier = Modifier.padding(horizontal = 20.dp)
                     )
                 }

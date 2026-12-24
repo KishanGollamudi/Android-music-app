@@ -4,9 +4,9 @@
 
 **Song-adaptive music streaming, mood radio, live stations & synced lyrics for Android.**
 
-Built with **Kotlin**, **Jetpack Compose**, **Material 3**, **Media3 ExoPlayer**, and **Room + DataStore**.
+Built with **Kotlin**, **Jetpack Compose**, **Material 3**, **Media3 ExoPlayer**, **NewPipeExtractor**, and **Room + DataStore**.
 
-*Built by Kishan Gollamudi* • `v1.0.0`
+*Built by Kishan Gollamudi* • `v1.0.0` • **MIT License**
 
 </div>
 
@@ -51,25 +51,23 @@ Built with **Kotlin**, **Jetpack Compose**, **Material 3**, **Media3 ExoPlayer**
 
 ## Highlights
 
-- **Hybrid Playback Architecture (`GET /stream?id=`)**
-  - Inspects redirect status codes manually (`followRedirects(false)`).
-  - **Direct Audio (`302 Redirect`)** streams via Media3 `ExoPlayer` inside a foreground `MediaSessionService`.
-  - **YouTube Fallback (`200 JSON`)** plays seamlessly via an off-screen `WebView` YouTube IFrame API engine (`YouTubeAudioEngine`).
-  - Strict mutual exclusion prevents dual audio; request-ID tokens guard against race conditions during rapid track skipping.
-  - Silent next-track pre-fetch warms the backend cache at ~20% progress.
+- **Unified ExoPlayer Playback (JioSaavn Native + On-Device NewPipeExtractor)**
+  - **Priority 1 (`NATIVE_SAAVN`):** Inspects `GET /stream?id=` redirect headers manually (`followRedirects(false)`) and streams direct HTTP `302` audio URLs immediately in Media3 `ExoPlayer`.
+  - **Priority 2 (`ON_DEVICE_NEWPIPE`):** Resolves international / non-native tracks directly on-device via **NewPipeExtractor** (highest-bitrate `M4A`/`OPUS` audio-only stream) and plays them straight inside `ExoPlayer`—eliminating YouTube WebView embed blocks (`101`/`150`/`152`/`153`).
+  - **Fast Startup & Prefetching:** Shares a single OkHttp connection pool across API, stream resolution, lyrics, and artwork; uses tuned `DefaultLoadControl` (`bufferForPlaybackMs = 1500`); and prefetches the next queued track's stream URL on `Dispatchers.IO` for instant skips.
 - **System Integration & Background Reliability**
-  - Unified `MediaSession` (`HybridMediaSessionPlayer`) powers lock-screen artwork, play/pause, skip next/previous, and seek bar controls for both ExoPlayer and YouTube tracks under the **`Naada Playback`** notification channel.
-  - Audio Focus (`GAIN`, `LOSS`, `LOSS_TRANSIENT`, `CAN_DUCK`) and `ACTION_AUDIO_BECOMING_NOISY` immediately pause playback across both engines when headphones/Bluetooth disconnect.
+  - Unified `MediaSessionService` powers lock-screen artwork, play/pause, skip next/previous, and seek bar controls for both JioSaavn Native and NewPipeExtractor tracks under the **`Naada Playback`** notification channel.
+  - Proper audio focus handling and `ACTION_AUDIO_BECOMING_NOISY` pause playback cleanly when headphones/Bluetooth disconnect.
+- **Persistent Playlists & Add-to-Playlist Everywhere**
+  - Room database (v2 with non-destructive migration) persists Liked Songs, user-created playlists, ordered track lists, and a 20-minute TTL search cache across app restarts and device reboots.
+  - Create, rename, delete, shuffle, and remove tracks from playlists in **Library**, or add any song via the overflow menu on Home/Search/Library/Detail and inside **Now Playing**.
+- **Time-Synced Lyrics (LRCLib)**
+  - Fetches synced LRC lyrics directly on-device from `lrclib.net` with automatic fallback to plain lyrics, cached per track in memory.
+  - Highlights the active lyric line in real time with smooth auto-scroll (pausing on manual scroll) and **tap-to-seek** on any line.
 - **Pastel Dark Theme System & Dynamic Palette**
-  - Four built-in soft pastel themes: **Iris** (default), **Mint**, **Cloud**, and **Cyberpunk Lavender** (synced with `/api/themes`).
-  - AndroidX `Palette` blends active album-art colors smoothly into the player canvas.
-- **Local Persistence & Cold-Start Resilience**
-  - **Room** caches recent searches, recently played tracks, liked songs, playlists, saved albums/artists, and the latest Home feed payload.
-  - **DataStore (Keystore AES-GCM encrypted)** persists session cookies/tokens, playback snapshot, theme preset, and volume.
-  - Gentle wake-up banner and retry handling keep the app responsive during Render backend cold starts.
+  - Built-in soft pastel themes (**Iris**, **Mint**, **Cloud**, **Cyberpunk Lavender**) blended dynamically with active album-art colors via AndroidX `Palette`.
 - **Launch & Polish**
-  - AndroidX **SplashScreen API** transitioning seamlessly into `NaadaSplashScreen` with subtle breathing animation and **`Built by Kishan Gollamudi`** attribution (minimum 1.5s hold).
-  - Edge-to-edge layout, predictive back (`enableOnBackInvokedCallback="true"`), swipe-left/right mini-player gestures, and subtle haptic feedback on transport and like actions.
+  - AndroidX **SplashScreen API** transitioning into `NaadaSplashScreen` with **`Built by Kishan Gollamudi`** attribution (minimum 1.5s hold), edge-to-edge layout, predictive back, and haptic feedback.
 
 ---
 
@@ -128,6 +126,10 @@ MEHFIL_USER=<your-username> MEHFIL_PASS=<your-password> maestro test .maestro/me
 - **`applicationId` / `namespace`:** `com.aistudio.mehfil.krmfxq` / `com.example` (kept unchanged to preserve existing Gradle, DataStore/Room, and signing configurations).
 
 ---
+
+## License
+
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
 
 ## Credits
 

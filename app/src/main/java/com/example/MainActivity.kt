@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.NavTab
 import com.example.data.model.PlaybackUiEvent
 import com.example.ui.NaadaViewModel
+import com.example.ui.components.AddToPlaylistBottomSheet
 import com.example.ui.components.FloatingBottomNavBar
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.screens.DetailScreen
@@ -108,6 +109,8 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
     val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
     val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
     val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
+    val userPlaylists by viewModel.userPlaylists.collectAsStateWithLifecycle()
+    val playlistTargetTrack by viewModel.playlistTargetTrack.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
@@ -233,7 +236,8 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                         onBack = { viewModel.closeDetail() },
                         onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
                         onToggleLike = { viewModel.toggleLike(it) },
-                        onAddToQueue = { viewModel.playbackController.addToQueue(it) }
+                        onAddToQueue = { viewModel.playbackController.addToQueue(it) },
+                        onAddToPlaylist = { viewModel.openAddToPlaylist(it) }
                     )
                 } else {
                     AnimatedContent(
@@ -258,7 +262,9 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 onSearchTag = { tag -> viewModel.searchByTag(tag) },
                                 onCardClick = { viewModel.openCard(it) },
                                 onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
-                                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() }
+                                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                                onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
+                                onAddToQueue = { viewModel.playbackController.addToQueue(it) }
                             )
                             NavTab.SEARCH -> SearchScreen(
                                 query = searchQuery,
@@ -275,6 +281,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
                                 onToggleLike = { viewModel.toggleLike(it) },
                                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
+                                onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
                                 onCardClick = { viewModel.openCard(it) },
                                 nativeOnly = nativeOnlyFilter,
                                 onToggleNativeOnly = { viewModel.toggleNativeOnlyFilter() },
@@ -283,12 +290,18 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                             NavTab.LIBRARY -> LibraryScreen(
                                 likedTracks = likedTracks,
                                 recentTracks = recentTracks,
+                                playlists = userPlaylists,
                                 playbackState = playbackState,
                                 likedIds = likedIds,
                                 bottomPadding = bottomPad,
                                 onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
                                 onToggleLike = { viewModel.toggleLike(it) },
                                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
+                                onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
+                                onCreatePlaylist = { name, desc -> viewModel.createPlaylist(name, desc) },
+                                onRenamePlaylist = { id, name, desc -> viewModel.renamePlaylist(id, name, desc) },
+                                onDeletePlaylist = { id -> viewModel.deletePlaylist(id) },
+                                onRemoveFromPlaylist = { plId, trId -> viewModel.removeTrackFromPlaylist(plId, trId) },
                                 onSearchTag = { tag -> viewModel.searchByTag(tag) }
                             )
                             NavTab.SETTINGS -> HomeScreen(
@@ -306,7 +319,9 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 onSearchTag = { tag -> viewModel.searchByTag(tag) },
                                 onCardClick = { viewModel.openCard(it) },
                                 onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
-                                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() }
+                                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                                onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
+                                onAddToQueue = { viewModel.playbackController.addToQueue(it) }
                             )
                         }
                     }
@@ -349,8 +364,22 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                 onCycleRepeat = { viewModel.playbackController.cycleRepeatMode() },
                 onToggleLike = { viewModel.toggleLike(it) },
                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
+                onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
                 onSelectQueueTrack = { viewModel.playTrack(it, playbackState.queue) },
                 onRemoveFromQueue = { viewModel.playbackController.removeFromQueue(it) }
+            )
+        }
+
+        // Global Add-to-Playlist bottom sheet (works over Home, Search, Library, Detail, and Now Playing)
+        playlistTargetTrack?.let { target ->
+            AddToPlaylistBottomSheet(
+                track = target,
+                playlists = userPlaylists,
+                onDismiss = { viewModel.dismissAddToPlaylist() },
+                onSelectPlaylist = { playlist -> viewModel.addTrackToPlaylist(playlist, target) },
+                onCreateNewPlaylist = { name, desc ->
+                    viewModel.createPlaylist(name, desc, addTrackAfter = target)
+                }
             )
         }
 

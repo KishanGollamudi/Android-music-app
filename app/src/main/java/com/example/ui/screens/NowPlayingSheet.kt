@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,11 +22,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -53,7 +59,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -102,6 +111,7 @@ fun NowPlayingSheet(
     onCycleRepeat: () -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit = {},
     onSelectQueueTrack: (Track) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -224,6 +234,20 @@ fun NowPlayingSheet(
                         modifier = Modifier.background(MehfilSurfaceDark)
                     ) {
                         DropdownMenuItem(
+                            text = { Text("Add to playlist", color = MehfilTextPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    contentDescription = null,
+                                    tint = palette.accent
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onAddToPlaylist(track)
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("Add to Queue", color = MehfilTextPrimary) },
                             leadingIcon = {
                                 Icon(Icons.Rounded.Add, contentDescription = null, tint = MehfilTextPrimary)
@@ -314,6 +338,20 @@ fun NowPlayingSheet(
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = "Add to queue",
+                        tint = MehfilTextPrimary
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAddToPlaylist(track)
+                    },
+                    modifier = Modifier.testTag("now_playing_add_playlist_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        contentDescription = "Add to playlist",
                         tint = MehfilTextPrimary
                     )
                 }
@@ -569,6 +607,20 @@ fun NowPlayingSheet(
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MehfilTextPrimary
                             )
+                            if (playbackState.syncedLyrics.isNotEmpty()) {
+                                Text(
+                                    text = "Synced",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = palette.accentSecondary,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(palette.accentSecondary.copy(alpha = 0.14f))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                         Icon(
                             imageVector = if (lyricsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -591,20 +643,101 @@ fun NowPlayingSheet(
                                         color = palette.accent
                                     )
                                 }
+                                playbackState.syncedLyrics.isNotEmpty() -> {
+                                    val syncedLines = playbackState.syncedLyrics
+                                    val lyricsListState = rememberLazyListState()
+                                    val isUserDragging by lyricsListState.interactionSource.collectIsDraggedAsState()
+                                    var lastUserScrollAtMs by remember { mutableLongStateOf(0L) }
+
+                                    val activeIndex by remember(playbackState.positionMs, syncedLines) {
+                                        derivedStateOf {
+                                            syncedLines.indexOfLast { it.timeMs <= playbackState.positionMs }
+                                        }
+                                    }
+
+                                    // Detect manual user drags and briefly pause auto-scrolling.
+                                    LaunchedEffect(isUserDragging) {
+                                        if (isUserDragging) {
+                                            lastUserScrollAtMs = System.currentTimeMillis()
+                                        }
+                                    }
+
+                                    LaunchedEffect(activeIndex, track.id) {
+                                        if (activeIndex < 0 || isUserDragging) return@LaunchedEffect
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastUserScrollAtMs < 4000L) return@LaunchedEffect
+                                        runCatching {
+                                            val target = (activeIndex - 2).coerceAtLeast(0)
+                                            lyricsListState.animateScrollToItem(index = target)
+                                        }
+                                    }
+
+                                    LazyColumn(
+                                        state = lyricsListState,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(320.dp)
+                                            .testTag("synced_lyrics_list"),
+                                        contentPadding = PaddingValues(vertical = 28.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        itemsIndexed(
+                                            items = syncedLines,
+                                            key = { idx, line -> "${idx}_${line.timeMs}" }
+                                        ) { idx, line ->
+                                            val isActive = idx == activeIndex
+                                            val isPast = activeIndex >= 0 && idx < activeIndex
+                                            Text(
+                                                text = line.text,
+                                                style = if (isActive) {
+                                                    MaterialTheme.typography.titleMedium.copy(
+                                                        fontSize = 18.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        lineHeight = 25.sp
+                                                    )
+                                                } else {
+                                                    MaterialTheme.typography.bodyLarge.copy(
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        lineHeight = 22.sp
+                                                    )
+                                                },
+                                                color = when {
+                                                    isActive -> palette.accent
+                                                    isPast -> MehfilTextSecondary.copy(alpha = 0.55f)
+                                                    else -> MehfilTextPrimary.copy(alpha = 0.45f)
+                                                },
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        lastUserScrollAtMs = 0L
+                                                        onSeek(line.timeMs)
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 !playbackState.lyrics.isNullOrBlank() -> {
                                     Text(
                                         text = playbackState.lyrics,
                                         style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 28.sp),
                                         color = MehfilTextPrimary,
-                                        textAlign = TextAlign.Center
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(vertical = 8.dp)
                                     )
                                 }
                                 else -> {
                                     Text(
-                                        text = "Lyrics are not available for this track yet.",
+                                        text = "No lyrics available for this track",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MehfilTextMuted,
-                                        textAlign = TextAlign.Center
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(vertical = 12.dp)
                                     )
                                 }
                             }

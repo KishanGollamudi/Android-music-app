@@ -21,6 +21,29 @@ data class Track(
 }
 
 @Immutable
+data class LyricLine(
+    val timeMs: Long,
+    val text: String
+)
+
+@Immutable
+data class UserPlaylist(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val createdAt: Long = 0L,
+    val tracks: List<Track> = emptyList()
+) {
+    val coverUrl: String
+        get() = tracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty()
+}
+
+enum class AddToPlaylistResult {
+    ADDED,
+    ALREADY_EXISTS
+}
+
+@Immutable
 data class MediaCardItem(
     val id: String,
     val title: String,
@@ -105,6 +128,7 @@ data class PlaybackState(
     val activeEngine: ActiveEngine = ActiveEngine.NONE,
     val activeYouTubeVideoId: String? = null,
     val lyrics: String? = null,
+    val syncedLyrics: List<LyricLine> = emptyList(),
     val isLoadingLyrics: Boolean = false,
     val errorMessage: String? = null
 )

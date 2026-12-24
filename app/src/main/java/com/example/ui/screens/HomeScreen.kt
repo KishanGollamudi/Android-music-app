@@ -26,11 +26,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.AddToQueue
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Mood
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Pause
@@ -39,10 +43,17 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -115,6 +126,8 @@ fun HomeScreen(
     onCardClick: (MediaCardItem) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onTogglePlayPause: () -> Unit,
+    onAddToPlaylist: (Track) -> Unit = {},
+    onAddToQueue: (Track) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSongPalette.current
@@ -480,6 +493,8 @@ fun HomeScreen(
                         onRowClick = {
                             if (isCurrent) onTogglePlayPause() else onPlayTrack(track, verticalTracks)
                         },
+                        onAddToPlaylist = { onAddToPlaylist(track) },
+                        onAddToQueue = { onAddToQueue(track) },
                         modifier = Modifier.padding(horizontal = 20.dp)
                     )
                 }
@@ -683,9 +698,15 @@ fun EditorialTrackRow(
     isCurrent: Boolean,
     isPlaying: Boolean,
     onRowClick: () -> Unit,
+    onAddToPlaylist: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSongPalette.current
+    var menuExpanded by remember { mutableStateOf(false) }
+    val hasMenu = onAddToPlaylist != null || onAddToQueue != null || onRemoveFromPlaylist != null
+
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -693,7 +714,7 @@ fun EditorialTrackRow(
             .background(if (isCurrent) palette.surfaceTint.copy(alpha = 0.72f) else MehfilSurfaceDark)
             .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(16.dp))
             .clickable(onClick = onRowClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(start = 10.dp, end = if (hasMenu) 2.dp else 10.dp, top = 8.dp, bottom = 8.dp)
             .testTag("editorial_track_${track.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -755,7 +776,7 @@ fun EditorialTrackRow(
         Spacer(modifier = Modifier.width(8.dp))
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(34.dp)
                 .clip(CircleShape)
                 .background(if (isCurrent) palette.accent else Color(0xFF232635)),
             contentAlignment = Alignment.Center
@@ -766,6 +787,75 @@ fun EditorialTrackRow(
                 tint = if (isCurrent) palette.onAccent else MehfilTextPrimary,
                 modifier = Modifier.size(18.dp)
             )
+        }
+        if (hasMenu) {
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("track_more_${track.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "More options for ${track.title}",
+                        tint = MehfilTextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.background(MehfilSurfaceDark)
+                ) {
+                    if (onAddToPlaylist != null) {
+                        DropdownMenuItem(
+                            text = { Text("Add to playlist", color = MehfilTextPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    contentDescription = null,
+                                    tint = palette.accent
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onAddToPlaylist()
+                            }
+                        )
+                    }
+                    if (onAddToQueue != null) {
+                        DropdownMenuItem(
+                            text = { Text("Add to queue", color = MehfilTextPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.AddToQueue,
+                                    contentDescription = null,
+                                    tint = MehfilTextSecondary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onAddToQueue()
+                            }
+                        )
+                    }
+                    if (onRemoveFromPlaylist != null) {
+                        DropdownMenuItem(
+                            text = { Text("Remove from playlist", color = MehfilTextPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MehfilTextSecondary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onRemoveFromPlaylist()
+                            }
+                        )
+                    }
+                }
+            }
         }
     }
 }

@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
   workflow_dispatch:
 
 permissions:
@@ -16,6 +20,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -44,23 +50,106 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      # ── 1. Pre-Release CLI Testing ──────────────────────────────────────
+      - name: Run Unit Tests (CLI)
+        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Run Android Lint Check
+        run: ./gradlew lintDebug --no-daemon
+
+      # ── 2. Auto-Bump Version (v0.0.1 → v0.0.9 → v0.1.0) ─────────────────
+      - name: Compute next version tag
+        id: version
+        run: |
+          git fetch --tags --force
+          LATEST_TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
+
+          if [ -z "$LATEST_TAG" ]; then
+            NEXT_TAG="v0.0.1"
+          else
+            VERSION="${LATEST_TAG#v}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
+
+            if [ "$PATCH" -ge 9 ]; then
+              PATCH=0
+              if [ "$MINOR" -ge 9 ]; then
+                MINOR=0
+                MAJOR=$((MAJOR + 1))
+              else
+                MINOR=$((MINOR + 1))
+              fi
+            else
+              PATCH=$((PATCH + 1))
+            fi
+
+            NEXT_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+          fi
+
+          echo "tag=${NEXT_TAG}" >> "$GITHUB_OUTPUT"
+          echo "prev_tag=${LATEST_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Next release tag: ${NEXT_TAG}"
+
+      # ── 3. Build & Verify APK ───────────────────────────────────────────
       - name: Build Debug APK
         run: ./gradlew assembleDebug --no-daemon
+
+      - name: Verify APK contents (CLI sanity check)
+        id: apk
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: $APK_PATH not found!"
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
+          # Confirm the APK is a valid archive containing compiled DEX bytecode
+          unzip -l "$APK_PATH" | grep -q "classes.dex"
+          # Copy with versioned filename for the GitHub Release
+          VERSIONED_APK="app/build/outputs/apk/debug/Naada-${{ steps.version.outputs.tag }}.apk"
+          cp "$APK_PATH" "$VERSIONED_APK"
+          echo "versioned_apk=${VERSIONED_APK}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mehfil-android-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: naada-debug-apk-${{ steps.version.outputs.tag }}
+          path: ${{ steps.apk.outputs.versioned_apk }}
           if-no-files-found: error
 
-      - name: Create or Update GitHub Release v0.0.1
+      # ── 4. Generate Release Notes & Publish ─────────────────────────────
+      - name: Generate release notes
+        run: |
+          PREV_TAG="${{ steps.version.outputs.prev_tag }}"
+          if [ -n "$PREV_TAG" ]; then
+            CHANGES=$(git log "${PREV_TAG}..HEAD" --pretty=format:"- %s (%h)" --no-merges)
+          else
+            CHANGES=$(git log -n 15 --pretty=format:"- %s (%h)" --no-merges)
+          fi
+
+          cat <<EOF > release_notes.md
+          ## Naada ${{ steps.version.outputs.tag }}
+
+          ### What's Changed
+          ${CHANGES}
+
+          ### Key Features
+          - **Unified Media3 ExoPlayer**: Plays both Indian (**JioSaavn Native**) and International tracks directly without YouTube WebView embed blocks.
+          - **On-Device Audio Extraction**: Uses **NewPipeExtractor** with an OkHttp Downloader bridge, 2-hour stream URL cache, retry/refresh logic, and background next-track prefetching.
+          - **Faster Song Fetching**: Shared OkHttpClient connection pool, search caching, and tuned ExoPlayer startup buffering.
+          - **Synced Running Lyrics**: Time-synced LRC lyrics from **LRCLib** with auto-scroll and tap-to-seek in the Lyrics tab.
+          - **Persistent Playlists & Likes**: Create, manage, and add songs to playlists saved across restarts and reboots.
+          - **Verified Build**: Passed \`testDebugUnitTest\`, \`lintDebug\`, and APK DEX verification before publishing.
+
+          ### License
+          Released under the [MIT License](LICENSE).
+          EOF
+
+      - name: Create GitHub Release ${{ steps.version.outputs.tag }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.0.1
-          name: Mehfil Android v0.0.1
-          body: |
-            Automated debug APK build for Mehfil Android.
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Naada ${{ steps.version.outputs.tag }}
+          body_path: release_notes.md
           draft: false
           prerelease: true
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: ${{ steps.apk.outputs.versioned_apk }}

@@ -1,27 +1,49 @@
 package com.example.data.repository
 
+import android.util.LruCache
 import com.example.data.local.LikedTrackEntity
 import com.example.data.local.NaadaDao
+import com.example.data.local.PlaylistEntity
+import com.example.data.local.PlaylistTrackEntity
 import com.example.data.local.RecentSearchEntity
 import com.example.data.local.RecentTrackEntity
+import com.example.data.local.SearchCacheEntity
 import com.example.data.local.SessionStore
+import com.example.data.model.AddToPlaylistResult
 import com.example.data.model.DetailCollection
 import com.example.data.model.HomeShelf
+import com.example.data.model.MediaCardItem
+import com.example.data.model.MediaItemType
 import com.example.data.model.RepeatMode
 import com.example.data.model.SearchResults
 import com.example.data.model.StreamResolution
 import com.example.data.model.Track
+import com.example.data.model.UserPlaylist
 import com.example.data.model.UserSession
+import com.example.data.remote.LrcLibClient
+import com.example.data.remote.LyricsPayload
 import com.example.data.remote.NaadaApiClient
 import com.example.ui.theme.AccentPreset
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
 
 class NaadaRepository(
     private val api: NaadaApiClient,
     private val sessionStore: SessionStore,
-    private val dao: NaadaDao
+    private val dao: NaadaDao,
+    private val lrcLibClient: LrcLibClient
 ) {
+    private data class CachedSearchEntry(
+        val results: SearchResults,
+        val cachedAtMs: Long
+    )
+
+    private val searchMemoryCache = LruCache<String, CachedSearchEntry>(SEARCH_CACHE_MAX_ENTRIES)
+
     val unauthorizedEvents = api.unauthorizedEvents
     val sessionFlow: Flow<UserSession> = sessionStore.sessionFlow
     val themeFlow: Flow<AccentPreset> = sessionStore.themeFlow
@@ -38,6 +60,26 @@ class NaadaRepository(
     val likedTracksFlow: Flow<List<Track>> = dao.observeLikedTracks()
         .map { list -> list.map { it.toTrack() } }
 
+    val userPlaylistsFlow: Flow<List<UserPlaylist>> = combine(
+        dao.observePlaylists(),
+        dao.observeAllPlaylistTracks()
+    ) { playlists, tracks ->
+        val grouped = tracks.groupBy { it.playlistId }
+        playlists.map { entity ->
+            val playlistTracks = grouped[entity.id]
+                .orEmpty()
+                .sortedWith(compareBy<PlaylistTrackEntity> { it.position }.thenBy { it.addedAt })
+                .map { it.toTrack() }
+            UserPlaylist(
+                id = entity.id,
+                name = entity.name,
+                description = entity.description,
+                createdAt = entity.createdAt,
+                tracks = playlistTracks
+            )
+        }
+    }
+
     suspend fun login(username: String, password: String): Result<UserSession> =
         api.login(username, password)
 
@@ -52,16 +94,81 @@ class NaadaRepository(
         if (trimmed.isNotBlank()) {
             dao.insertRecentSearch(RecentSearchEntity(query = trimmed))
         }
-        return api.search(trimmed)
+        return searchWithCache(trimmed)
     }
 
     /** Silent search used by in-app playback fallback without polluting search history. */
-    suspend fun searchSilent(query: String): Result<SearchResults> = api.search(query.trim())
+    suspend fun searchSilent(query: String): Result<SearchResults> =
+        searchWithCache(query.trim())
+
+    private suspend fun searchWithCache(trimmed: String): Result<SearchResults> {
+        if (trimmed.isBlank()) return Result.success(SearchResults())
+        val key = trimmed.lowercase()
+        val now = System.currentTimeMillis()
+
+        // 1. Fast in-memory LRU cache.
+        searchMemoryCache.get(key)?.let { entry ->
+            if (now - entry.cachedAtMs <= SEARCH_CACHE_TTL_MS) {
+                return Result.success(entry.results)
+            } else {
+                searchMemoryCache.remove(key)
+            }
+        }
+
+        // 2. Disk-safe Room cache.
+        runCatching { dao.getSearchCache(key) }.getOrNull()?.let { row ->
+            if (now - row.cachedAtMs <= SEARCH_CACHE_TTL_MS) {
+                deserializeSearchResults(row.payloadJson)?.let { cached ->
+                    searchMemoryCache.put(key, CachedSearchEntry(cached, row.cachedAtMs))
+                    return Result.success(cached)
+                }
+            }
+        }
+
+        // 3. Network fetch & cache write.
+        val result = api.search(trimmed)
+        result.getOrNull()?.let { fetched ->
+            if (!fetched.isEmpty) {
+                searchMemoryCache.put(key, CachedSearchEntry(fetched, now))
+                runCatching {
+                    dao.upsertSearchCache(
+                        SearchCacheEntity(
+                            queryKey = key,
+                            payloadJson = serializeSearchResults(fetched),
+                            cachedAtMs = now
+                        )
+                    )
+                }
+            }
+        }
+        return result
+    }
 
     suspend fun fetchAlbum(id: String): Result<DetailCollection> = api.fetchAlbum(id)
     suspend fun fetchPlaylist(id: String): Result<DetailCollection> = api.fetchPlaylist(id)
     suspend fun fetchArtist(id: String): Result<DetailCollection> = api.fetchArtist(id)
     suspend fun fetchLyrics(trackId: String): String? = api.fetchLyrics(trackId)
+
+    /**
+     * Fetches synced LRC lyrics directly from LRCLib, falling back to backend plain lyrics
+     * when LRCLib has no match.
+     */
+    suspend fun fetchLyricsBundle(track: Track): LyricsPayload {
+        val lrcPayload = runCatching {
+            lrcLibClient.fetchLyrics(
+                trackId = track.id,
+                title = track.title,
+                artist = track.artist,
+                durationMs = track.durationMs
+            )
+        }.getOrDefault(LyricsPayload())
+
+        if (!lrcPayload.isEmpty) return lrcPayload
+
+        val backendPlain = runCatching { api.fetchLyrics(track.id) }.getOrNull()
+        return LyricsPayload(plainLyrics = backendPlain?.takeIf { it.isNotBlank() })
+    }
+
     suspend fun resolveStream(trackId: String): Result<StreamResolution> = api.resolveStream(trackId)
 
     suspend fun recordRecentTrack(track: Track) {
@@ -79,9 +186,67 @@ class NaadaRepository(
         }
     }
 
+    // ---- User Playlist Management ----
+
+    suspend fun createPlaylist(name: String, description: String = ""): Result<UserPlaylist> {
+        val cleanName = name.trim()
+        val cleanDesc = description.trim()
+        if (cleanName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Playlist name cannot be empty"))
+        }
+        val entity = PlaylistEntity(
+            id = "pl_${UUID.randomUUID()}",
+            name = cleanName,
+            description = cleanDesc,
+            createdAt = System.currentTimeMillis()
+        )
+        dao.insertPlaylist(entity)
+        return Result.success(
+            UserPlaylist(
+                id = entity.id,
+                name = entity.name,
+                description = entity.description,
+                createdAt = entity.createdAt,
+                tracks = emptyList()
+            )
+        )
+    }
+
+    suspend fun renamePlaylist(playlistId: String, name: String, description: String = ""): Result<Unit> {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Playlist name cannot be empty"))
+        }
+        dao.updatePlaylist(playlistId, cleanName, description.trim())
+        return Result.success(Unit)
+    }
+
+    suspend fun deletePlaylist(playlistId: String) {
+        dao.deletePlaylist(playlistId)
+    }
+
+    suspend fun addTrackToPlaylist(playlistId: String, track: Track): AddToPlaylistResult {
+        if (dao.playlistHasTrack(playlistId, track.id)) {
+            return AddToPlaylistResult.ALREADY_EXISTS
+        }
+        val nextPos = dao.getNextTrackPosition(playlistId)
+        return runCatching {
+            dao.insertPlaylistTrack(PlaylistTrackEntity.fromTrack(playlistId, nextPos, track))
+            AddToPlaylistResult.ADDED
+        }.getOrElse {
+            AddToPlaylistResult.ALREADY_EXISTS
+        }
+    }
+
+    suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        dao.removeTrackFromPlaylist(playlistId, trackId)
+    }
+
     suspend fun deleteRecentSearch(query: String) = dao.deleteRecentSearch(query)
 
     suspend fun clearLocalCache() {
+        searchMemoryCache.evictAll()
+        dao.clearSearchCache()
         dao.clearRecentSearches()
         dao.clearRecentTracks()
     }
@@ -95,35 +260,13 @@ class NaadaRepository(
         val raw = sessionStore.getCachedHomeJson()
         if (raw.isBlank()) return emptyList()
         return runCatching {
-            val arr = org.json.JSONArray(raw)
+            val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { i ->
                 val obj = arr.optJSONObject(i) ?: return@mapNotNull null
                 val itemsArr = obj.optJSONArray("items") ?: return@mapNotNull null
                 val items = (0 until itemsArr.length()).mapNotNull { j ->
                     val itObj = itemsArr.optJSONObject(j) ?: return@mapNotNull null
-                    val type = runCatching {
-                        com.example.data.model.MediaItemType.valueOf(itObj.optString("type"))
-                    }.getOrDefault(com.example.data.model.MediaItemType.TRACK)
-                    val trackObj = itObj.optJSONObject("track")
-                    val track = trackObj?.let { t ->
-                        Track(
-                            id = t.optString("id"),
-                            title = t.optString("title"),
-                            artist = t.optString("artist"),
-                            album = t.optString("album"),
-                            artworkUrl = t.optString("artworkUrl"),
-                            durationMs = t.optLong("durationMs"),
-                            source = t.optString("source", "jiosaavn")
-                        ).takeIf { it.id.isNotBlank() && it.title.isNotBlank() }
-                    }
-                    com.example.data.model.MediaCardItem(
-                        id = itObj.optString("id"),
-                        title = itObj.optString("title"),
-                        subtitle = itObj.optString("subtitle"),
-                        artworkUrl = itObj.optString("artworkUrl"),
-                        type = type,
-                        track = track
-                    ).takeIf { it.id.isNotBlank() && it.title.isNotBlank() }
+                    deserializeMediaCardItem(itObj)
                 }
                 if (items.isEmpty()) null
                 else HomeShelf(
@@ -138,33 +281,14 @@ class NaadaRepository(
     suspend fun cacheHomeShelves(shelves: List<HomeShelf>) {
         if (shelves.isEmpty()) return
         runCatching {
-            val arr = org.json.JSONArray()
+            val arr = JSONArray()
             shelves.take(8).forEach { shelf ->
-                val itemsArr = org.json.JSONArray()
+                val itemsArr = JSONArray()
                 shelf.items.take(16).forEach { item ->
-                    val itObj = org.json.JSONObject()
-                        .put("id", item.id)
-                        .put("title", item.title)
-                        .put("subtitle", item.subtitle)
-                        .put("artworkUrl", item.artworkUrl)
-                        .put("type", item.type.name)
-                    item.track?.let { t ->
-                        itObj.put(
-                            "track",
-                            org.json.JSONObject()
-                                .put("id", t.id)
-                                .put("title", t.title)
-                                .put("artist", t.artist)
-                                .put("album", t.album)
-                                .put("artworkUrl", t.artworkUrl)
-                                .put("durationMs", t.durationMs)
-                                .put("source", t.source)
-                        )
-                    }
-                    itemsArr.put(itObj)
+                    itemsArr.put(serializeMediaCardItem(item))
                 }
                 arr.put(
-                    org.json.JSONObject()
+                    JSONObject()
                         .put("id", shelf.id)
                         .put("title", shelf.title)
                         .put("items", itemsArr)
@@ -172,5 +296,85 @@ class NaadaRepository(
             }
             sessionStore.saveCachedHomeJson(arr.toString())
         }
+    }
+
+    private fun serializeTrack(t: Track): JSONObject = JSONObject()
+        .put("id", t.id)
+        .put("title", t.title)
+        .put("artist", t.artist)
+        .put("album", t.album)
+        .put("artworkUrl", t.artworkUrl)
+        .put("durationMs", t.durationMs)
+        .put("source", t.source)
+
+    private fun deserializeTrack(obj: JSONObject): Track? = Track(
+        id = obj.optString("id"),
+        title = obj.optString("title"),
+        artist = obj.optString("artist"),
+        album = obj.optString("album"),
+        artworkUrl = obj.optString("artworkUrl"),
+        durationMs = obj.optLong("durationMs"),
+        source = obj.optString("source", "jiosaavn")
+    ).takeIf { it.id.isNotBlank() && it.title.isNotBlank() }
+
+    private fun serializeMediaCardItem(item: MediaCardItem): JSONObject = JSONObject()
+        .put("id", item.id)
+        .put("title", item.title)
+        .put("subtitle", item.subtitle)
+        .put("artworkUrl", item.artworkUrl)
+        .put("type", item.type.name)
+        .apply {
+            item.track?.let { put("track", serializeTrack(it)) }
+        }
+
+    private fun deserializeMediaCardItem(obj: JSONObject): MediaCardItem? {
+        val type = runCatching {
+            MediaItemType.valueOf(obj.optString("type"))
+        }.getOrDefault(MediaItemType.TRACK)
+        val track = obj.optJSONObject("track")?.let(::deserializeTrack)
+        return MediaCardItem(
+            id = obj.optString("id"),
+            title = obj.optString("title"),
+            subtitle = obj.optString("subtitle"),
+            artworkUrl = obj.optString("artworkUrl"),
+            type = type,
+            track = track
+        ).takeIf { it.id.isNotBlank() && it.title.isNotBlank() }
+    }
+
+    private fun serializeSearchResults(results: SearchResults): String {
+        val root = JSONObject()
+        root.put("tracks", JSONArray().apply { results.tracks.forEach { put(serializeTrack(it)) } })
+        root.put("albums", JSONArray().apply { results.albums.forEach { put(serializeMediaCardItem(it)) } })
+        root.put("artists", JSONArray().apply { results.artists.forEach { put(serializeMediaCardItem(it)) } })
+        root.put("playlists", JSONArray().apply { results.playlists.forEach { put(serializeMediaCardItem(it)) } })
+        return root.toString()
+    }
+
+    private fun deserializeSearchResults(raw: String): SearchResults? = runCatching {
+        val root = JSONObject(raw)
+        fun readTracks(key: String): List<Track> {
+            val arr = root.optJSONArray(key) ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.let(::deserializeTrack)
+            }
+        }
+        fun readCards(key: String): List<MediaCardItem> {
+            val arr = root.optJSONArray(key) ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.let(::deserializeMediaCardItem)
+            }
+        }
+        SearchResults(
+            tracks = readTracks("tracks"),
+            albums = readCards("albums"),
+            artists = readCards("artists"),
+            playlists = readCards("playlists")
+        )
+    }.getOrNull()
+
+    companion object {
+        private const val SEARCH_CACHE_MAX_ENTRIES = 40
+        private const val SEARCH_CACHE_TTL_MS = 20L * 60L * 1_000L
     }
 }

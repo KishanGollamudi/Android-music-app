@@ -3,6 +3,7 @@ package com.example.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -18,6 +19,7 @@ import com.example.data.model.StreamResolution
 import com.example.data.model.Track
 import com.example.data.repository.NaadaRepository
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,14 +37,18 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Single source of truth for hybrid playback (Media3 ExoPlayer + off-screen YouTube IFrame).
- * Strictly guarantees mutual exclusion so both engines can never emit audio simultaneously.
+ * Single source of truth for playback inside Media3 ExoPlayer.
+ *
+ * Priority 1 (Native / JioSaavn): Plays direct HTTP 302 audio URLs immediately.
+ * Priority 2 (International / non-native fallback): Resolves an audio-only stream URL on-device
+ * via [OnDeviceStreamResolver] (NewPipeExtractor) and hands it straight to ExoPlayer — no
+ * YouTube WebView embed path is triggered during playback.
  */
 class NaadaPlaybackController(
     private val context: Context,
     private val repository: NaadaRepository,
-    val youTubeEngine: YouTubeAudioEngine
-) : YouTubeEngineListener {
+    private val streamResolver: OnDeviceStreamResolver
+) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -58,36 +64,35 @@ class NaadaPlaybackController(
     private var lyricsJob: Job? = null
     private var progressJob: Job? = null
 
-    @Volatile
-    private var usingYouTube: Boolean = false
-
-    // Guards against repeating silent fallback lookups or infinitely looping unavailable queues.
-    private val fallbackAttemptedIds = mutableSetOf<String>()
-    private var consecutiveUnavailableSkips: Int = 0
+    private var activeStreamSource: String = SOURCE_NONE
+    private var activeVideoId: String? = null
+    private val refreshedOnErrorIds = mutableSetOf<String>()
 
     private val exoListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (!usingYouTube) {
-                _state.update { it.copy(isPlaying = isPlaying, isBuffering = false) }
-            }
+            _state.update { it.copy(isPlaying = isPlaying, isBuffering = false) }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (usingYouTube) return
             when (playbackState) {
                 Player.STATE_BUFFERING -> _state.update { it.copy(isBuffering = true) }
                 Player.STATE_READY -> {
-                    consecutiveUnavailableSkips = 0
                     val dur = mediaController?.duration?.takeIf { it > 0L } ?: _state.value.durationMs
+                    Log.d(
+                        TAG,
+                        "ExoPlayer STATE_READY source=$activeStreamSource track='${_state.value.currentTrack?.title}' durationMs=$dur"
+                    )
                     _state.update {
                         it.copy(
                             isBuffering = false,
                             durationMs = dur,
-                            isPlaying = mediaController?.isPlaying == true
+                            isPlaying = mediaController?.isPlaying == true,
+                            errorMessage = null
                         )
                     }
                 }
                 Player.STATE_ENDED -> {
+                    Log.d(TAG, "ExoPlayer STATE_ENDED track='${_state.value.currentTrack?.title}' — advancing queue")
                     skipNext(autoAdvanced = true)
                 }
                 Player.STATE_IDLE -> {
@@ -97,20 +102,44 @@ class NaadaPlaybackController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            if (usingYouTube) return
-            _state.update {
-                it.copy(
-                    isPlaying = false,
-                    isBuffering = false,
-                    errorMessage = "Audio playback failed. Please try another track."
-                )
+            val currentTrack = _state.value.currentTrack
+            Log.e(
+                TAG,
+                "ExoPlayer error source=$activeStreamSource track='${currentTrack?.title}' code=${error.errorCodeName} msg=${error.message}",
+                error
+            )
+
+            // If a cached NewPipe URL expired (e.g., 403), force-refresh once before surfacing an error.
+            if (
+                currentTrack != null &&
+                activeStreamSource == SOURCE_ON_DEVICE_NEWPIPE &&
+                refreshedOnErrorIds.add(currentTrack.id)
+            ) {
+                Log.d(TAG, "Retrying expired ON_DEVICE_NEWPIPE URL for '${currentTrack.title}'")
+                _state.update { it.copy(isPlaying = false, isBuffering = true, errorMessage = null) }
+                resolveJob?.cancel()
+                resolveJob = scope.launch {
+                    val refreshed = streamResolver.resolve(
+                        title = currentTrack.title,
+                        artist = currentTrack.artist,
+                        videoId = activeVideoId,
+                        forceRefresh = true
+                    )
+                    if (_state.value.currentTrack?.id != currentTrack.id) return@launch
+                    refreshed.onSuccess { stream ->
+                        playViaExoPlayer(currentTrack, stream.url, SOURCE_ON_DEVICE_NEWPIPE, activeVideoId)
+                    }.onFailure { err ->
+                        showPlaybackFailure("Could not resolve audio stream for this track", err)
+                    }
+                }
+                return
             }
-            _events.tryEmit(PlaybackUiEvent.Message("Could not play this track right now."))
+
+            showPlaybackFailure("Could not resolve audio stream for this track", error)
         }
     }
 
     init {
-        youTubeEngine.setListener(this)
         connectMediaController()
         startProgressLoop()
         restorePlayerPreferences()
@@ -122,7 +151,6 @@ class NaadaPlaybackController(
             val shuffle = repository.shuffleFlow.first()
             val repeat = repository.repeatFlow.first()
             _state.update { it.copy(volume = vol, shuffleEnabled = shuffle, repeatMode = repeat) }
-            youTubeEngine.setVolume(vol)
             mediaController?.volume = vol
         }
     }
@@ -133,14 +161,29 @@ class NaadaPlaybackController(
         controllerFuture = future
         future.addListener(
             {
-                runCatching { future.get() }.onSuccess { controller ->
-                    mediaController = controller
-                    controller.volume = _state.value.volume
-                    controller.addListener(exoListener)
-                }
+                runCatching { future.get() }
+                    .onSuccess { controller ->
+                        mediaController = controller
+                        controller.volume = _state.value.volume
+                        controller.addListener(exoListener)
+                        Log.d(TAG, "MediaController connected to NaadaPlaybackService")
+                    }
+                    .onFailure { err ->
+                        Log.e(TAG, "Failed to connect MediaController: ${err.message}", err)
+                    }
             },
             ContextCompat.getMainExecutor(context)
         )
+    }
+
+    private suspend fun awaitMediaController(): MediaController? {
+        mediaController?.let { return it }
+        connectMediaController()
+        repeat(20) {
+            delay(100L)
+            mediaController?.let { return it }
+        }
+        return mediaController
     }
 
     private fun startProgressLoop() {
@@ -149,19 +192,12 @@ class NaadaPlaybackController(
             while (isActive) {
                 delay(500L)
                 val current = _state.value
-                if (usingYouTube) {
-                    // Keep the polling loop alive while usingYouTube == true; skip ticks until ready.
-                    if (youTubeEngine.isReady && (current.isPlaying || current.isBuffering)) {
-                        youTubeEngine.pollProgress()
-                    }
-                } else {
-                    val controller = mediaController
-                    if (controller != null && current.activeEngine == ActiveEngine.EXOPLAYER) {
-                        val pos = controller.currentPosition.coerceAtLeast(0L)
-                        val dur = controller.duration.takeIf { it > 0L } ?: current.durationMs
-                        if (pos != current.positionMs || dur != current.durationMs) {
-                            _state.update { it.copy(positionMs = pos, durationMs = dur) }
-                        }
+                val controller = mediaController
+                if (controller != null && current.activeEngine == ActiveEngine.EXOPLAYER) {
+                    val pos = controller.currentPosition.coerceAtLeast(0L)
+                    val dur = controller.duration.takeIf { it > 0L } ?: current.durationMs
+                    if (pos != current.positionMs || dur != current.durationMs) {
+                        _state.update { it.copy(positionMs = pos, durationMs = dur) }
                     }
                 }
             }
@@ -169,23 +205,20 @@ class NaadaPlaybackController(
     }
 
     /**
-     * Plays [track] with strict mutual exclusion across ExoPlayer, YouTube, and in-flight /stream jobs.
+     * Plays [track] directly inside ExoPlayer with clean cancellation of any in-flight resolution.
      */
-    fun playTrack(track: Track, newQueue: List<Track>? = null, isUnavailableSkip: Boolean = false) {
-        if (!isUnavailableSkip) {
-            fallbackAttemptedIds.clear()
-            consecutiveUnavailableSkips = 0
-        }
+    fun playTrack(track: Track, newQueue: List<Track>? = null) {
         // 1. Cancel any in-flight stream resolution or lyrics job.
         resolveJob?.cancel()
         resolveJob = null
         lyricsJob?.cancel()
         lyricsJob = null
+        refreshedOnErrorIds.remove(track.id)
 
-        // 2. Immediately stop BOTH playback engines so dual audio can never happen.
+        // 2. Stop previous playback cleanly.
         stopExoPlayerInternal()
-        youTubeEngine.stop()
-        usingYouTube = false
+        activeStreamSource = SOURCE_NONE
+        activeVideoId = null
 
         val updatedQueue = if (!newQueue.isNullOrEmpty()) newQueue else {
             val existing = _state.value.queue
@@ -210,6 +243,8 @@ class NaadaPlaybackController(
             )
         }
 
+        Log.d(TAG, "playTrack requested title='${track.title}' artist='${track.artist}' id='${track.id}' native=${track.isNativeStream}")
+
         // Record play history locally in Room.
         scope.launch {
             runCatching { repository.recordRecentTrack(track) }
@@ -225,46 +260,104 @@ class NaadaPlaybackController(
             }
         }
 
-        // 3. Resolve GET /stream?id=<trackId> manually (302 direct vs 200 JSON YouTube).
+        // 3. Resolve stream: Priority 1 JioSaavn 302 -> ExoPlayer; Priority 2 NewPipeExtractor -> ExoPlayer.
         resolveJob = scope.launch {
-            val result = repository.resolveStream(track.id)
-            if (_state.value.currentTrack?.id != track.id) return@launch
+            val startedAtMs = System.currentTimeMillis()
+            try {
+                val backendResult = repository.resolveStream(track.id)
+                if (_state.value.currentTrack?.id != track.id) return@launch
 
-            result.onSuccess { resolution ->
+                val resolution = backendResult.getOrNull()
                 when (resolution) {
-                    is StreamResolution.DirectAudio -> playViaExoPlayer(track, resolution.url)
-                    is StreamResolution.YouTube -> playViaYouTube(resolution.videoId)
+                    is StreamResolution.DirectAudio -> {
+                        val elapsed = System.currentTimeMillis() - startedAtMs
+                        Log.d(TAG, "source=$SOURCE_NATIVE_SAAVN track='${track.title}' resolveMs=$elapsed")
+                        playViaExoPlayer(track, resolution.url, SOURCE_NATIVE_SAAVN, null)
+                    }
+                    is StreamResolution.YouTube -> {
+                        Log.d(
+                            TAG,
+                            "Backend returned fallback videoId=${resolution.videoId} for '${track.title}' — resolving on-device via NewPipeExtractor"
+                        )
+                        resolveOnDeviceAndPlay(track, resolution.videoId, startedAtMs)
+                    }
+                    null -> {
+                        Log.w(
+                            TAG,
+                            "Backend /stream failed for '${track.title}' (${backendResult.exceptionOrNull()?.message}) — trying on-device NewPipeExtractor"
+                        )
+                        resolveOnDeviceAndPlay(track, videoId = null, startedAtMs = startedAtMs)
+                    }
                 }
-            }.onFailure { err ->
-                _state.update {
-                    it.copy(
-                        isPlaying = false,
-                        isBuffering = false,
-                        activeEngine = ActiveEngine.NONE,
-                        errorMessage = err.message ?: "Stream unavailable"
-                    )
-                }
-                _events.tryEmit(PlaybackUiEvent.Message(err.message ?: "Track stream unavailable."))
+            } catch (ce: CancellationException) {
+                Log.d(TAG, "Resolution cancelled for '${track.title}'")
+                throw ce
             }
         }
     }
 
-    private fun playViaExoPlayer(track: Track, audioUrl: String) {
-        usingYouTube = false
-        youTubeEngine.stop()
+    private suspend fun resolveOnDeviceAndPlay(
+        track: Track,
+        videoId: String?,
+        startedAtMs: Long
+    ) {
+        // Attempt 1 (uses 2h TTL cache when available).
+        var result = streamResolver.resolve(
+            title = track.title,
+            artist = track.artist,
+            videoId = videoId,
+            forceRefresh = false
+        )
+        if (_state.value.currentTrack?.id != track.id) return
 
-        val controller = mediaController
+        // One retry on failure with a fresh lookup.
+        if (result.isFailure) {
+            Log.w(
+                TAG,
+                "source=$SOURCE_ON_DEVICE_NEWPIPE attempt=1 failed for '${track.title}' (${result.exceptionOrNull()?.message}) — retrying once"
+            )
+            result = streamResolver.resolve(
+                title = track.title,
+                artist = track.artist,
+                videoId = videoId,
+                forceRefresh = true
+            )
+            if (_state.value.currentTrack?.id != track.id) return
+        }
+
+        val elapsed = System.currentTimeMillis() - startedAtMs
+        result.onSuccess { stream ->
+            Log.d(
+                TAG,
+                "source=$SOURCE_ON_DEVICE_NEWPIPE track='${track.title}' format=${stream.formatName} bitrate=${stream.bitrateKbps}kbps resolveMs=$elapsed"
+            )
+            playViaExoPlayer(track, stream.url, SOURCE_ON_DEVICE_NEWPIPE, videoId)
+        }.onFailure { err ->
+            Log.e(
+                TAG,
+                "source=$SOURCE_ON_DEVICE_NEWPIPE FAILED after retry track='${track.title}' resolveMs=$elapsed err=${err.message}",
+                err
+            )
+            showPlaybackFailure("Could not resolve audio stream for this track", err)
+        }
+    }
+
+    private suspend fun playViaExoPlayer(
+        track: Track,
+        audioUrl: String,
+        sourceTag: String,
+        videoId: String?
+    ) {
+        val controller = awaitMediaController()
+        if (_state.value.currentTrack?.id != track.id) return
+
         if (controller == null) {
-            connectMediaController()
-            _state.update {
-                it.copy(
-                    isBuffering = false,
-                    isPlaying = false,
-                    errorMessage = "Audio service is still connecting. Tap play to retry."
-                )
-            }
+            showPlaybackFailure("Audio service is still connecting. Tap play to retry.", null)
             return
         }
+
+        activeStreamSource = sourceTag
+        activeVideoId = videoId
 
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)
@@ -296,21 +389,23 @@ class NaadaPlaybackController(
         controller.prepare()
         controller.playWhenReady = true
         controller.play()
+        Log.d(TAG, "ExoPlayer started source=$sourceTag track='${track.title}'")
     }
 
-    private fun playViaYouTube(videoId: String) {
-        stopExoPlayerInternal()
-        usingYouTube = true
+    private fun showPlaybackFailure(userMessage: String, error: Throwable?) {
+        if (error != null) {
+            Log.e(TAG, "$userMessage (${error.message})")
+        }
         _state.update {
             it.copy(
-                activeEngine = ActiveEngine.YOUTUBE,
-                activeYouTubeVideoId = videoId,
-                isBuffering = true,
-                errorMessage = null
+                isPlaying = false,
+                isBuffering = false,
+                activeEngine = ActiveEngine.NONE,
+                activeYouTubeVideoId = null,
+                errorMessage = userMessage
             )
         }
-        youTubeEngine.setVolume(_state.value.volume)
-        youTubeEngine.loadAndPlay(videoId)
+        _events.tryEmit(PlaybackUiEvent.Message(userMessage))
     }
 
     private fun stopExoPlayerInternal() {
@@ -328,39 +423,24 @@ class NaadaPlaybackController(
             playTrack(track, current.queue)
             return
         }
-        if (usingYouTube) {
-            if (current.isPlaying) {
-                youTubeEngine.pause()
-                _state.update { it.copy(isPlaying = false) }
-            } else {
-                youTubeEngine.play()
-                _state.update { it.copy(isPlaying = true) }
-            }
+        val controller = mediaController ?: return
+        if (controller.isPlaying) {
+            controller.pause()
         } else {
-            val controller = mediaController ?: return
-            if (controller.isPlaying) {
-                controller.pause()
-            } else {
-                controller.play()
-            }
+            controller.play()
         }
     }
 
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         _state.update { it.copy(positionMs = clamped) }
-        if (usingYouTube) {
-            youTubeEngine.seekTo(clamped)
-        } else {
-            mediaController?.seekTo(clamped)
-        }
+        mediaController?.seekTo(clamped)
     }
 
     fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
         _state.update { it.copy(volume = clamped) }
         mediaController?.volume = clamped
-        youTubeEngine.setVolume(clamped)
         scope.launch { repository.setVolume(clamped) }
     }
 
@@ -380,14 +460,14 @@ class NaadaPlaybackController(
         scope.launch { repository.setRepeat(next) }
     }
 
-    fun skipNext(autoAdvanced: Boolean = false, isUnavailableSkip: Boolean = false) {
+    fun skipNext(autoAdvanced: Boolean = false) {
         val current = _state.value
         val queue = current.queue
         if (queue.isEmpty()) return
 
-        if (autoAdvanced && !isUnavailableSkip && current.repeatMode == RepeatMode.ONE && current.currentTrack != null) {
+        if (autoAdvanced && current.repeatMode == RepeatMode.ONE && current.currentTrack != null) {
             seekTo(0L)
-            if (usingYouTube) youTubeEngine.play() else mediaController?.play()
+            mediaController?.play()
             return
         }
 
@@ -403,7 +483,7 @@ class NaadaPlaybackController(
                 return
             }
         }
-        playTrack(queue[nextIdx], queue, isUnavailableSkip = isUnavailableSkip)
+        playTrack(queue[nextIdx], queue)
     }
 
     fun skipPrevious() {
@@ -438,174 +518,20 @@ class NaadaPlaybackController(
         _state.update { it.copy(errorMessage = null) }
     }
 
-    // ---- YouTubeEngineListener ----
-
-    override fun onYouTubeReady() {
-        // Engine ready; progress loop will automatically pick up ticks.
-    }
-
-    override fun onYouTubeStateChanged(isPlaying: Boolean, isBuffering: Boolean, ended: Boolean) {
-        if (!usingYouTube) return
-        if (ended) {
-            skipNext(autoAdvanced = true)
-            return
-        }
-        if (isPlaying) {
-            consecutiveUnavailableSkips = 0
-        }
-        _state.update {
-            it.copy(
-                isPlaying = isPlaying,
-                isBuffering = isBuffering
-            )
-        }
-    }
-
-    override fun onYouTubeProgress(positionMs: Long, durationMs: Long) {
-        if (!usingYouTube) return
-        _state.update {
-            it.copy(
-                positionMs = positionMs,
-                durationMs = if (durationMs > 0L) durationMs else it.durationMs
-            )
-        }
-    }
-
-    override fun onYouTubeEmbedBlocked(videoId: String, errorCode: Int) {
-        if (!usingYouTube) return
-        val failedTrack = _state.value.currentTrack
-        youTubeEngine.stop()
-        usingYouTube = false
-
-        _state.update {
-            it.copy(
-                isPlaying = false,
-                isBuffering = true,
-                activeEngine = ActiveEngine.NONE,
-                activeYouTubeVideoId = null,
-                errorMessage = null
-            )
-        }
-
-        if (failedTrack == null || failedTrack.id in fallbackAttemptedIds) {
-            skipUnavailableAndToast(failedTrack?.id)
-            return
-        }
-
-        fallbackAttemptedIds.add(failedTrack.id)
-        resolveJob?.cancel()
-        resolveJob = scope.launch {
-            val query = "${failedTrack.title} ${failedTrack.artist}".trim()
-            val candidate = repository.searchSilent(query)
-                .getOrNull()
-                ?.tracks
-                ?.filter { it.isNativeStream && it.id != failedTrack.id && it.id !in fallbackAttemptedIds }
-                ?.let { pool -> pickBestNativeMatch(failedTrack, pool) }
-
-            if (_state.value.currentTrack?.id != failedTrack.id) return@launch
-
-            if (candidate != null) {
-                fallbackAttemptedIds.add(candidate.id)
-                val resolution = repository.resolveStream(candidate.id).getOrNull()
-                if (_state.value.currentTrack?.id != failedTrack.id) return@launch
-
-                if (resolution is StreamResolution.DirectAudio) {
-                    _state.update { current ->
-                        val updatedQueue = current.queue.map { q ->
-                            if (q.id == failedTrack.id) candidate else q
-                        }
-                        current.copy(
-                            currentTrack = candidate,
-                            queue = updatedQueue,
-                            durationMs = if (candidate.durationMs > 0L) candidate.durationMs else current.durationMs
-                        )
-                    }
-                    playViaExoPlayer(candidate, resolution.url)
-                    return@launch
-                }
-            }
-
-            skipUnavailableAndToast(failedTrack.id)
-        }
-    }
-
-    override fun onYouTubeError(videoId: String, errorCode: Int) {
-        if (!usingYouTube) return
-        val failedTrackId = _state.value.currentTrack?.id
-        youTubeEngine.stop()
-        usingYouTube = false
-        skipUnavailableAndToast(failedTrackId)
-    }
-
-    private fun skipUnavailableAndToast(failedTrackId: String?) {
-        if (failedTrackId != null && _state.value.currentTrack?.id != failedTrackId) return
-        _events.tryEmit(PlaybackUiEvent.Message("Track unavailable in-app — skipping"))
-        consecutiveUnavailableSkips++
-
-        val queue = _state.value.queue
-        if (queue.size > 1 && consecutiveUnavailableSkips < queue.size) {
-            skipNext(autoAdvanced = true, isUnavailableSkip = true)
-        } else {
-            _state.update {
-                it.copy(
-                    isPlaying = false,
-                    isBuffering = false,
-                    activeEngine = ActiveEngine.NONE,
-                    activeYouTubeVideoId = null,
-                    errorMessage = "Track unavailable in-app."
-                )
-            }
-        }
-    }
-
-    private fun pickBestNativeMatch(target: Track, candidates: List<Track>): Track? {
-        if (candidates.isEmpty()) return null
-        val targetTitle = normalizeForMatch(target.title)
-        val targetTitleTokens = targetTitle.split(' ').filter { it.length >= 2 }.toSet()
-        val targetArtistTokens = normalizeForMatch(target.artist).split(' ').filter { it.length >= 2 }.toSet()
-
-        var bestTrack: Track? = null
-        var bestScore = 0
-
-        for (candidate in candidates) {
-            val candTitle = normalizeForMatch(candidate.title)
-            val candTitleTokens = candTitle.split(' ').filter { it.length >= 2 }.toSet()
-            val candArtistTokens = normalizeForMatch(candidate.artist).split(' ').filter { it.length >= 2 }.toSet()
-
-            var score = 0
-            when {
-                candTitle == targetTitle && targetTitle.isNotEmpty() -> score += 100
-                candTitle.contains(targetTitle) || targetTitle.contains(candTitle) -> score += 50
-            }
-            score += targetTitleTokens.intersect(candTitleTokens).size * 12
-            score += targetArtistTokens.intersect(candArtistTokens).size * 15
-
-            if (score > bestScore) {
-                bestScore = score
-                bestTrack = candidate
-            }
-        }
-
-        // Require at least a clear title match so we never substitute an unrelated song.
-        return if (bestScore >= 50) bestTrack else null
-    }
-
-    private fun normalizeForMatch(raw: String): String =
-        raw.lowercase()
-            .replace(Regex("\\(.*?\\)|\\[.*?\\]"), " ")
-            .replace(Regex("[^a-z0-9\\s]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-
     fun release() {
         resolveJob?.cancel()
         lyricsJob?.cancel()
         progressJob?.cancel()
-        youTubeEngine.stop()
-        youTubeEngine.setListener(null)
         mediaController?.removeListener(exoListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         mediaController = null
+    }
+
+    companion object {
+        private const val TAG = "NaadaPlayback"
+        private const val SOURCE_NONE = "NONE"
+        private const val SOURCE_NATIVE_SAAVN = "NATIVE_SAAVN"
+        private const val SOURCE_ON_DEVICE_NEWPIPE = "ON_DEVICE_NEWPIPE"
     }
 }

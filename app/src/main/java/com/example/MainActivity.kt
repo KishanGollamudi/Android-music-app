@@ -5,9 +5,6 @@ import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
-import android.view.View
-import android.view.ViewGroup
-import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -45,15 +42,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.model.ActiveEngine
 import com.example.data.model.NavTab
 import com.example.data.model.PlaybackUiEvent
 import com.example.ui.NaadaViewModel
@@ -163,44 +157,14 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
         }
     }
 
-    val youTubeEngine = viewModel.playbackController.youTubeEngine
     val hasMiniPlayer = playbackState.currentTrack != null
     val hasDetailOverlay = detailCollection != null || detailLoading || !detailError.isNullOrBlank()
-    var shouldMountYouTube by remember { mutableStateOf(false) }
-
-    LaunchedEffect(playbackState.activeEngine, playbackState.activeYouTubeVideoId) {
-        if (playbackState.activeEngine == ActiveEngine.YOUTUBE ||
-            !playbackState.activeYouTubeVideoId.isNullOrBlank()
-        ) {
-            shouldMountYouTube = true
-        }
-    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MehfilCanvasDark)
     ) {
-        // Lazily mounted off-screen audio-only YouTube player (1.dp / alpha 0.01f, never View.GONE).
-        if (shouldMountYouTube) {
-            AndroidView(
-                modifier = Modifier
-                    .size(1.dp)
-                    .alpha(0.01f)
-                    .align(Alignment.BottomEnd),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(1, 1)
-                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                        youTubeEngine.attachWebView(this)
-                    }
-                },
-                onRelease = { view ->
-                    youTubeEngine.detachWebView(view)
-                }
-            )
-        }
-
         Scaffold(
             containerColor = MehfilCanvasDark,
             snackbarHost = {

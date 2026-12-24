@@ -11,7 +11,7 @@ import com.example.data.local.SessionStore
 import com.example.data.remote.NaadaApiClient
 import com.example.data.repository.NaadaRepository
 import com.example.player.NaadaPlaybackController
-import com.example.player.YouTubeAudioEngine
+import com.example.player.OnDeviceStreamResolver
 import com.example.ui.theme.DynamicColorEngine
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -47,11 +47,13 @@ class AppContainer(context: Context) {
         .build()
 
     val dynamicColorEngine = DynamicColorEngine(context, imageLoader)
-    val youTubeEngine = YouTubeAudioEngine()
+    val streamResolver = OnDeviceStreamResolver().apply {
+        runCatching { ensureInitialized() }
+    }
     val playbackController = NaadaPlaybackController(
         context = context,
         repository = repository,
-        youTubeEngine = youTubeEngine
+        streamResolver = streamResolver
     )
 }
 

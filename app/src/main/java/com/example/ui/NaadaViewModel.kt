@@ -112,7 +112,7 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
     private val _searchError = MutableStateFlow<String?>(null)
     val searchError: StateFlow<String?> = _searchError.asStateFlow()
 
-    private val _nativeOnlyFilter = MutableStateFlow(true)
+    private val _nativeOnlyFilter = MutableStateFlow(false)
     val nativeOnlyFilter: StateFlow<Boolean> = _nativeOnlyFilter.asStateFlow()
 
     private val _detailCollection = MutableStateFlow<DetailCollection?>(null)
@@ -355,7 +355,12 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
         _isSearching.value = true
         _searchError.value = null
         repository.search(query)
-            .onSuccess { _searchResults.value = it }
+            .onSuccess { results ->
+                // Stable sort places JioSaavn Native tracks first while preserving relevance order.
+                _searchResults.value = results.copy(
+                    tracks = results.tracks.sortedByDescending { it.isNativeStream }
+                )
+            }
             .onFailure { _searchError.value = it.message ?: "Search failed. Please try again." }
         _isSearching.value = false
     }

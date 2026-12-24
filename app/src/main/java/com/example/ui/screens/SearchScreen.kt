@@ -101,7 +101,7 @@ fun SearchScreen(
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onCardClick: (MediaCardItem) -> Unit,
-    nativeOnly: Boolean = true,
+    nativeOnly: Boolean = false,
     onToggleNativeOnly: () -> Unit = {},
     onSetNativeOnly: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
@@ -436,10 +436,13 @@ fun SearchScreen(
             return@Column
         }
 
+        val rankedTracks = remember(results.tracks) {
+            results.tracks.sortedByDescending { it.isNativeStream }
+        }
         val visibleTracks = if (nativeOnly) {
-            results.tracks.filter { it.isNativeStream }
+            rankedTracks.filter { it.isNativeStream }
         } else {
-            results.tracks
+            rankedTracks
         }
 
         LazyColumn(

@@ -397,7 +397,6 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
                         MediaItemType.ALBUM -> repository.fetchAlbum(item.id)
                         MediaItemType.PLAYLIST -> repository.fetchPlaylist(item.id)
                         MediaItemType.ARTIST -> repository.fetchArtist(item.id)
-                        else -> return@launch
                     }
                     result
                         .onSuccess { _detailCollection.value = it }

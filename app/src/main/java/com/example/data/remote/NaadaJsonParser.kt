@@ -84,6 +84,7 @@ object NaadaJsonParser {
                     val nestedName = v.optString("artistMap").ifBlank { v.optString("name") }
                     if (nestedName.isNotBlank()) return unescapeHtml(nestedName)
                 }
+                else -> Unit
             }
         }
         return "Unknown Artist"

@@ -289,7 +289,10 @@ class NaadaPlaybackController(
             )
         }
 
-        Log.d(TAG, "playTrack requested title='${track.title}' artist='${track.artist}' id='${track.id}' native=${track.isNativeStream}")
+        Log.d(
+            TAG,
+            "REQUESTED title='${track.title}' artist='${track.artist}' durationSec=${track.durationMs / 1000L} id='${track.id}' native=${track.isNativeStream}"
+        )
 
         // Record play history and listening stats locally.
         scope.launch {
@@ -346,20 +349,20 @@ class NaadaPlaybackController(
                         val rejectionReason = if (!track.isNativeStream && !hasMetadata) {
                             "international track returned unverified native redirect"
                         } else {
-                            StreamMatchValidator.validateNativeSaavnMatch(
+                            StreamMatchValidator.isValidTrackMatch(
                                 requestedTitle = track.title,
                                 requestedArtist = track.artist,
                                 requestedDurationMs = track.durationMs,
-                                matchedTitle = resolution.matchedTitle,
-                                matchedArtist = resolution.matchedArtist,
-                                matchedDurationMs = resolution.matchedDurationMs
+                                candidateTitle = resolution.matchedTitle,
+                                candidateArtist = resolution.matchedArtist,
+                                candidateDurationMs = resolution.matchedDurationMs
                             )
                         }
 
                         if (rejectionReason != null) {
-                            Log.w(
+                            Log.d(
                                 TAG,
-                                "Rejected NATIVE_SAAVN for '${track.title}' ($rejectionReason) — resolving via ON_DEVICE_NEWPIPE"
+                                "REJECTED source=$SOURCE_NATIVE_SAAVN title='${track.title}' artist='${track.artist}' durationSec=${track.durationMs / 1000L} reason='$rejectionReason'"
                             )
                             resolveOnDeviceAndPlay(track, videoId = null, startedAtMs = startedAtMs)
                         } else {
@@ -367,7 +370,7 @@ class NaadaPlaybackController(
                             prefetchedNativeStreams[track.id] = CachedDirectUrl(resolution.url, System.currentTimeMillis())
                             Log.d(
                                 TAG,
-                                "source=$SOURCE_NATIVE_SAAVN matchedTitle='${resolution.matchedTitle ?: track.title}' matchedChannel='${resolution.matchedArtist ?: track.artist}' matchedDurationSec=${(resolution.matchedDurationMs ?: track.durationMs) / 1000L} resolveMs=$elapsed"
+                                "CHOSEN source=$SOURCE_NATIVE_SAAVN matchedTitle='${resolution.matchedTitle ?: track.title}' matchedArtistOrChannel='${resolution.matchedArtist ?: track.artist}' matchedDurationSec=${(resolution.matchedDurationMs ?: track.durationMs) / 1000L} resolveMs=$elapsed"
                             )
                             playViaExoPlayer(track, resolution.url, SOURCE_NATIVE_SAAVN, null)
                         }
@@ -395,21 +398,26 @@ class NaadaPlaybackController(
     }
 
     /**
-     * Forces a fresh on-device NewPipeExtractor official-audio search (bypassing all caches and
-     * backend redirects) and resumes at the current playback position.
+     * One-tap escape hatch: bypasses NATIVE_SAAVN and the 2-hour cache, forces a fresh
+     * OnDeviceStreamResolver search for exact title + artist, and replaces the active ExoPlayer
+     * media item at 0:00.
      */
     fun tryAlternateAudioSource() {
         val current = _state.value
         val track = current.currentTrack ?: return
-        val resumePosMs = (mediaController?.currentPosition ?: current.positionMs).coerceAtLeast(0L)
 
         resolveJob?.cancel()
         prefetchJob?.cancel()
         prefetchedNativeStreams.remove(track.id)
         streamResolver.invalidate(track.title, track.artist, activeVideoId)
 
-        _state.update { it.copy(isBuffering = true, errorMessage = null) }
+        _state.update { it.copy(positionMs = 0L, isBuffering = true, errorMessage = null) }
         _events.tryEmit(PlaybackUiEvent.Message("Finding alternate audio source…"))
+
+        Log.d(
+            TAG,
+            "ALTERNATE_REQUESTED title='${track.title}' artist='${track.artist}' durationSec=${track.durationMs / 1000L} (bypassing NATIVE_SAAVN + cache, reset to 0:00)"
+        )
 
         resolveJob = scope.launch {
             val startedAtMs = System.currentTimeMillis()
@@ -423,33 +431,22 @@ class NaadaPlaybackController(
             if (_state.value.currentTrack?.id != track.id) return@launch
             val elapsed = System.currentTimeMillis() - startedAtMs
             result.onSuccess { stream ->
+                youtubeBotBlockedUntilMs = 0L
                 Log.d(
                     TAG,
-                    "source=$SOURCE_ON_DEVICE_NEWPIPE mode=ALTERNATE matchedTitle='${stream.videoTitle}' matchedChannel='${stream.matchedChannel}' matchedDurationSec=${stream.matchedDurationSec} resumePosMs=$resumePosMs resolveMs=$elapsed"
+                    "CHOSEN source=$SOURCE_ON_DEVICE_NEWPIPE mode=ALTERNATE matchedTitle='${stream.videoTitle}' matchedArtistOrChannel='${stream.matchedChannel}' matchedDurationSec=${stream.matchedDurationSec} resolveMs=$elapsed"
                 )
                 playViaExoPlayer(
                     track = track,
                     audioUrl = stream.url,
                     sourceTag = SOURCE_ON_DEVICE_NEWPIPE,
                     videoId = null,
-                    startPositionMs = resumePosMs
+                    startPositionMs = 0L
                 )
                 _events.tryEmit(PlaybackUiEvent.Message("Switched to alternate audio"))
             }.onFailure { err ->
                 if (OnDeviceStreamResolver.isBotBlockedError(err)) {
                     markYoutubeBotBlocked()
-                    val saavnMatch = resolveValidatedSaavnFallback(track)
-                    if (saavnMatch != null && _state.value.currentTrack?.id == track.id) {
-                        playViaExoPlayer(
-                            track = track,
-                            audioUrl = saavnMatch,
-                            sourceTag = SOURCE_NATIVE_SAAVN,
-                            videoId = null,
-                            startPositionMs = resumePosMs
-                        )
-                        _events.tryEmit(PlaybackUiEvent.Message("Switched to native audio match"))
-                        return@launch
-                    }
                 }
                 _state.update { it.copy(isBuffering = false) }
                 _events.tryEmit(
@@ -457,7 +454,7 @@ class NaadaPlaybackController(
                         if (OnDeviceStreamResolver.isBotBlockedError(err)) {
                             "YouTube requires sign-in on this network"
                         } else {
-                            "No alternate source found"
+                            "No matching official audio found"
                         }
                     )
                 )
@@ -510,7 +507,7 @@ class NaadaPlaybackController(
                     prefetchedNativeStreams[track.id] = CachedDirectUrl(res.url, System.currentTimeMillis())
                     Log.d(
                         TAG,
-                        "source=$SOURCE_NATIVE_SAAVN fallback=VALIDATED_SEARCH matchedTitle='${candidate.title}' matchedChannel='${candidate.artist}' matchedDurationSec=${candidate.durationMs / 1000L}"
+                        "CHOSEN source=$SOURCE_NATIVE_SAAVN fallback=VALIDATED_SEARCH matchedTitle='${res.matchedTitle ?: candidate.title}' matchedArtistOrChannel='${res.matchedArtist ?: candidate.artist}' matchedDurationSec=${(res.matchedDurationMs ?: candidate.durationMs) / 1000L}"
                     )
                     return res.url
                 }
@@ -570,7 +567,7 @@ class NaadaPlaybackController(
             youtubeBotBlockedUntilMs = 0L
             Log.d(
                 TAG,
-                "source=$SOURCE_ON_DEVICE_NEWPIPE matchedTitle='${stream.videoTitle}' matchedChannel='${stream.matchedChannel}' matchedDurationSec=${stream.matchedDurationSec} format=${stream.formatName} bitrate=${stream.bitrateKbps}kbps resolveMs=$elapsed"
+                "CHOSEN source=$SOURCE_ON_DEVICE_NEWPIPE matchedTitle='${stream.videoTitle}' matchedArtistOrChannel='${stream.matchedChannel}' matchedDurationSec=${stream.matchedDurationSec} format=${stream.formatName} bitrate=${stream.bitrateKbps}kbps resolveMs=$elapsed"
             )
             playViaExoPlayer(track, stream.url, SOURCE_ON_DEVICE_NEWPIPE, videoId, startPositionMs)
         }.onFailure { err ->

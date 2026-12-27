@@ -365,7 +365,7 @@ fun NowPlayingSheet(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Try Alternate Audio Source", color = MehfilTextPrimary) },
+                            text = { Text("Wrong song? Try Alternate Source", color = MehfilTextPrimary) },
                             leadingIcon = {
                                 Icon(Icons.Rounded.SwapHoriz, contentDescription = null, tint = palette.accentSecondary)
                             },

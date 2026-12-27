@@ -26,34 +26,29 @@ object StreamMatchValidator {
         "8d",
         "ringtone",
         "instrumental",
-        "remix"
+        "remix",
+        "mashup"
     )
 
-    /** Unwanted terms heavily penalized/skipped during YouTube search scoring. */
-    val youtubePenalizedTerms = listOf(
+    /** Unwanted terms penalized (-100 pts / rejected) during YouTube search scoring. */
+    val youtubeRejectedTerms = listOf(
         "cover",
         "karaoke",
         "live",
-        "shorts",
         "reaction",
+        "shorts",
         "1 hour",
         "slowed",
         "sped up",
         "remix",
-        "ringtone"
+        "ringtone",
+        "8d"
     )
 
-    /** Hard-skipped YouTube terms (only skipped when not present in the requested title). */
-    val youtubeHardSkipTerms = listOf(
-        "karaoke",
-        "reaction",
-        "1 hour",
-        "shorts",
-        "ringtone"
-    )
+    private val stopWords = setOf("the", "a", "an", "and", "of", "in", "on", "to", "for", "with")
 
-    const val MAX_DURATION_DIFF_MS = 10_000L
-    const val MAX_DURATION_DIFF_SEC = 10L
+    const val MAX_DURATION_DIFF_MS = 8_000L
+    const val MAX_DURATION_DIFF_SEC = 8L
 
     fun normalize(raw: String): String =
         raw.lowercase()
@@ -100,27 +95,28 @@ object StreamMatchValidator {
     }
 
     /**
-     * Checks that at least one primary artist from [requestedArtist] matches [candidateArtist].
-     * Returns true if either side has no meaningful artist metadata (so callers don't reject
-     * tracks missing artist tags).
+     * Checks that at least one meaningful token from [requestedArtist]'s primary artist matches
+     * [candidateArtist]. Rejects immediately if they do not match.
+     * Returns true only when either side has no meaningful artist metadata.
      */
     fun artistMatches(requestedArtist: String, candidateArtist: String): Boolean {
-        val reqParts = extractArtistParts(requestedArtist)
-        val candParts = extractArtistParts(candidateArtist)
-        if (reqParts.isEmpty() || candParts.isEmpty()) return true
-
-        val candFull = normalize(candidateArtist)
-        val reqFull = normalize(requestedArtist)
-        return reqParts.any { req ->
-            candParts.any { cand -> cand == req || cand.contains(req) || req.contains(cand) } ||
-                candFull.contains(req) ||
-                reqFull.contains(candParts.first())
+        val reqPrimary = normalize(extractPrimaryArtist(requestedArtist))
+        val candNorm = normalize(candidateArtist)
+        if (reqPrimary.isBlank() || candNorm.isBlank() || isPlaceholderArtist(candidateArtist)) {
+            return true
         }
+        if (candNorm == reqPrimary || candNorm.contains(reqPrimary) || reqPrimary.contains(candNorm)) {
+            return true
+        }
+        val primaryTokens = reqPrimary.split(' ')
+            .filter { it.length >= 2 && it !in stopWords }
+        if (primaryTokens.isEmpty()) return candNorm.contains(reqPrimary)
+        return primaryTokens.any { token -> containsWholePhrase(candNorm, token) }
     }
 
     /**
-     * Checks that [candidateTitle] substantially matches [requestedTitle] after stripping
-     * parenthetical tags and punctuation.
+     * Checks that [candidateTitle] matches or closely contains [requestedTitle] after stripping
+     * parenthetical tags (e.g. `(feat. ...)`, `(Official Audio)`) and punctuation.
      */
     fun titleMatches(requestedTitle: String, candidateTitle: String): Boolean {
         val reqCore = normalizeWithoutParens(requestedTitle)
@@ -138,7 +134,7 @@ object StreamMatchValidator {
 
     /**
      * Rejects a candidate title containing cover/karaoke/tribute/lofi/slowed/reverb/8d/ringtone/
-     * instrumental/remix unless the requested title itself contains that term.
+     * instrumental/remix/mashup unless the requested title itself contains that term.
      */
     fun hasCleanTitle(requestedTitle: String, candidateTitle: String): Boolean {
         val reqNorm = normalize(requestedTitle)
@@ -150,17 +146,56 @@ object StreamMatchValidator {
     }
 
     /**
-     * Verifies duration difference is within ±10 seconds when both durations are known (> 0).
+     * Verifies duration difference is within ±8 seconds when both durations are known (> 0).
      */
     fun isDurationWithinTolerance(requestedDurationMs: Long, candidateDurationMs: Long): Boolean {
-        if (requestedDurationMs <= 0L || candidateDurationMs <= 0L) return true
-        return abs(requestedDurationMs - candidateDurationMs) <= MAX_DURATION_DIFF_MS
+        val reqSec = requestedDurationMs / 1000L
+        val candSec = candidateDurationMs / 1000L
+        if (reqSec <= 0L || candSec <= 0L) return true
+        return abs(reqSec - candSec) <= MAX_DURATION_DIFF_SEC
     }
 
     /**
-     * Validates a candidate `NATIVE_SAAVN` match against the requested track metadata.
-     * Returns null when valid, or a short rejection reason string when invalid.
+     * Strict 4-check validator applied before accepting ANY `NATIVE_SAAVN` stream:
+     * 1. Core title match
+     * 2. Primary artist token match
+     * 3. Junk/cover/remix/mashup filter
+     * 4. Duration tolerance (±8 seconds)
+     *
+     * Returns `null` when valid, or a descriptive rejection reason string when invalid.
      */
+    fun isValidTrackMatch(
+        requestedTitle: String,
+        requestedArtist: String,
+        requestedDurationMs: Long,
+        candidateTitle: String?,
+        candidateArtist: String?,
+        candidateDurationMs: Long?
+    ): String? {
+        if (!candidateTitle.isNullOrBlank()) {
+            if (!titleMatches(requestedTitle, candidateTitle)) {
+                return "title mismatch (req='$requestedTitle', got='$candidateTitle')"
+            }
+            if (!hasCleanTitle(requestedTitle, candidateTitle)) {
+                return "junk/cover title (req='$requestedTitle', got='$candidateTitle')"
+            }
+        }
+        if (!candidateArtist.isNullOrBlank() && !isPlaceholderArtist(candidateArtist)) {
+            if (!artistMatches(requestedArtist, candidateArtist)) {
+                return "artist mismatch (req='$requestedArtist', got='$candidateArtist')"
+            }
+        }
+        if (candidateDurationMs != null && candidateDurationMs > 0L && requestedDurationMs > 0L) {
+            val reqSec = requestedDurationMs / 1000L
+            val candSec = candidateDurationMs / 1000L
+            if (abs(reqSec - candSec) > MAX_DURATION_DIFF_SEC) {
+                return "duration mismatch (req=${reqSec}s, got=${candSec}s, maxDiff=${MAX_DURATION_DIFF_SEC}s)"
+            }
+        }
+        return null
+    }
+
+    /** Convenience alias for callers validating JioSaavn native candidates. */
     fun validateNativeSaavnMatch(
         requestedTitle: String,
         requestedArtist: String,
@@ -168,22 +203,12 @@ object StreamMatchValidator {
         matchedTitle: String?,
         matchedArtist: String?,
         matchedDurationMs: Long?
-    ): String? {
-        if (!matchedArtist.isNullOrBlank() && !isPlaceholderArtist(matchedArtist)) {
-            if (!artistMatches(requestedArtist, matchedArtist)) {
-                return "artist mismatch (req='$requestedArtist', got='$matchedArtist')"
-            }
-        }
-        if (!matchedTitle.isNullOrBlank()) {
-            if (!hasCleanTitle(requestedTitle, matchedTitle)) {
-                return "unclean title (req='$requestedTitle', got='$matchedTitle')"
-            }
-        }
-        if (matchedDurationMs != null && matchedDurationMs > 0L) {
-            if (!isDurationWithinTolerance(requestedDurationMs, matchedDurationMs)) {
-                return "duration mismatch (req=${requestedDurationMs / 1000}s, got=${matchedDurationMs / 1000}s)"
-            }
-        }
-        return null
-    }
+    ): String? = isValidTrackMatch(
+        requestedTitle = requestedTitle,
+        requestedArtist = requestedArtist,
+        requestedDurationMs = requestedDurationMs,
+        candidateTitle = matchedTitle,
+        candidateArtist = matchedArtist,
+        candidateDurationMs = matchedDurationMs
+    )
 }

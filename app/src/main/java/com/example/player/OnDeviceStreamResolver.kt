@@ -198,12 +198,13 @@ class OnDeviceStreamResolver(
                 }
             }
 
-            // Strategy 2: Scored search — prefer "{title} {primaryArtist} official audio", fallback "{title} {primaryArtist} audio".
+            // Strategy 2: Scored search — "{coreTitle} {primaryArtist} official audio", fallback "{coreTitle} {primaryArtist} topic".
+            val coreTitle = StreamMatchValidator.normalizeWithoutParens(title).ifBlank { title.trim() }
             val primaryArtist = StreamMatchValidator.extractPrimaryArtist(artist)
-            val baseParts = listOf(title.trim(), primaryArtist).filter { it.isNotBlank() }
+            val baseParts = listOf(coreTitle, primaryArtist).filter { it.isNotBlank() }
             val queries = listOf(
                 (baseParts + listOf("official", "audio")).joinToString(" "),
-                (baseParts + listOf("audio")).joinToString(" ")
+                (baseParts + listOf("topic")).joinToString(" ")
             ).distinct()
 
             for (query in queries) {
@@ -367,91 +368,64 @@ class OnDeviceStreamResolver(
     ): List<StreamInfoItem> {
         val reqTitleFull = StreamMatchValidator.normalize(targetTitle)
         val reqTitleCore = StreamMatchValidator.normalizeWithoutParens(targetTitle)
-        val titleTokens = reqTitleCore.split(' ').filter { it.length >= 2 }.toSet()
         val primaryArtistNorm = StreamMatchValidator.normalize(StreamMatchValidator.extractPrimaryArtist(targetArtist))
-        val artistParts = StreamMatchValidator.extractArtistParts(targetArtist)
         val targetDurationSec = if (targetDurationMs > 0L) targetDurationMs / 1000L else 0L
 
         val scored = items.mapNotNull { item ->
             val rawName = item.name.orEmpty()
             val rawUploader = item.uploaderName.orEmpty()
             val nameFull = StreamMatchValidator.normalize(rawName)
-            val nameCore = StreamMatchValidator.normalizeWithoutParens(rawName)
             val uploaderNorm = StreamMatchValidator.normalize(rawUploader)
-            val combinedLower = "$nameFull $uploaderNorm"
+            var score = 0
 
-            // Skip obvious non-song junk unless explicitly requested by the track title.
-            val hasHardSkip = StreamMatchValidator.youtubeHardSkipTerms.any { term ->
+            // Title match gate: avoid picking an unrelated track from the same artist's Topic channel.
+            val titleMatched = StreamMatchValidator.titleMatches(targetTitle, rawName)
+            if (!titleMatched) {
+                score -= 80
+            }
+
+            // +50 pts: Channel ends in "- Topic" (YouTube Music official studio audio).
+            val isTopicChannel = rawUploader.trim().endsWith("- Topic", ignoreCase = true) ||
+                uploaderNorm.endsWith(" topic")
+            if (isTopicChannel) {
+                score += 50
+            }
+
+            // +30 pts: Channel/uploader contains the normalized primaryArtist name.
+            if (primaryArtistNorm.isNotEmpty() && uploaderNorm.contains(primaryArtistNorm)) {
+                score += 30
+            }
+
+            // +20 pts: Duration is within ±8 seconds of requested.durationSec.
+            val candSec = item.duration
+            if (targetDurationSec > 0L && candSec > 0L &&
+                abs(candSec - targetDurationSec) <= StreamMatchValidator.MAX_DURATION_DIFF_SEC
+            ) {
+                score += 20
+            } else if (candSec in 1..45) {
+                score -= 100
+            }
+
+            // -100 pts (reject): Title contains cover/karaoke/live/reaction/shorts/1 hour/slowed/
+            // sped up/remix/ringtone/8d unless in the requested title.
+            val hasRejectedTerm = StreamMatchValidator.youtubeRejectedTerms.any { term ->
                 StreamMatchValidator.containsWholePhrase(nameFull, term) &&
                     !StreamMatchValidator.containsWholePhrase(reqTitleFull, term)
             }
-            if (hasHardSkip) return@mapNotNull null
-
-            var score = 0
-
-            // Title relevance
-            if (reqTitleCore.isNotEmpty() && nameCore.contains(reqTitleCore)) score += 60
-            val nameTokens = nameCore.split(' ').filter { it.length >= 2 }.toSet()
-            score += titleTokens.intersect(nameTokens).size * 15
-
-            // Artist relevance
-            if (primaryArtistNorm.isNotEmpty()) {
-                if (uploaderNorm.contains(primaryArtistNorm)) score += 35
-                if (nameFull.contains(primaryArtistNorm)) score += 22
-            }
-            score += artistParts.count { part ->
-                nameFull.contains(part) || uploaderNorm.contains(part)
-            } * 12
-
-            // Heavily prefer YouTube Music "- Topic" or official artist channels
-            val isTopicChannel = rawUploader.trim().endsWith("- Topic", ignoreCase = true) ||
-                uploaderNorm.endsWith(" topic")
-            val isOfficialChannel = item.isUploaderVerified ||
-                uploaderNorm.contains("vevo") ||
-                (primaryArtistNorm.isNotEmpty() && uploaderNorm == primaryArtistNorm) ||
-                uploaderNorm.contains("official")
-            if (isTopicChannel) score += 75
-            else if (isOfficialChannel) score += 45
-
-            // Prefer official audio uploads
-            if (StreamMatchValidator.containsWholePhrase(nameFull, "official audio")) score += 30
-            else if (StreamMatchValidator.containsWholePhrase(nameFull, "audio")) score += 12
-
-            // Penalize undesired variants unless the requested title contains that term
-            for (term in StreamMatchValidator.youtubePenalizedTerms) {
-                if (StreamMatchValidator.containsWholePhrase(combinedLower, term) &&
-                    !StreamMatchValidator.containsWholePhrase(reqTitleFull, term)
-                ) {
-                    score -= when (term) {
-                        "cover", "karaoke", "reaction", "1 hour", "ringtone" -> 80
-                        "slowed", "sped up", "remix", "shorts" -> 60
-                        "live" -> 35
-                        else -> 30
-                    }
-                }
+            if (hasRejectedTerm) {
+                score -= 100
             }
 
-            // Duration tolerance (±10 seconds strongly preferred)
-            val candSec = item.duration
-            if (candSec in 1..45) {
-                score -= 70
-            } else if (targetDurationSec > 0L && candSec > 0L) {
-                val diff = abs(candSec - targetDurationSec)
-                score += when {
-                    diff <= StreamMatchValidator.MAX_DURATION_DIFF_SEC -> 45
-                    diff <= 20L -> 10
-                    diff <= 45L -> -20
-                    else -> -60
-                }
-            }
+            Log.d(
+                TAG,
+                "Candidate score=$score title='$rawName' channel='$rawUploader' durationSec=$candSec targetTitle='$reqTitleCore' targetArtist='$primaryArtistNorm' targetDurationSec=$targetDurationSec"
+            )
 
-            Pair(item, score)
+            // Only accept strictly positive scores.
+            if (score > 0) Pair(item, score) else null
         }
 
-        // Return candidates sorted descending; drop severely negative scores only if a decent match exists.
-        val sorted = scored.sortedByDescending { it.second }
-        val viable = sorted.filter { it.second >= 0 }
-        return (if (viable.isNotEmpty()) viable else sorted).map { it.first }
+        return scored.sortedByDescending { it.second }.map { it.first }
     }
 
     private fun queryCacheKey(title: String, artist: String): String =

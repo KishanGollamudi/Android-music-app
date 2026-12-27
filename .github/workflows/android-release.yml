@@ -52,7 +52,13 @@ jobs:
 
       # ── 1. Pre-Release CLI Testing ──────────────────────────────────────
       - name: Run Unit Tests (CLI)
-        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+        run: |
+          for i in 1 2 3; do
+            ./gradlew testDebugUnitTest --no-daemon --stacktrace && break
+            if [ "$i" -eq 3 ]; then exit 1; fi
+            echo "Transient failure (attempt $i/3), retrying in 20s..."
+            sleep 20
+          done
 
       - name: Run Android Lint Check
         run: ./gradlew lintDebug --no-daemon

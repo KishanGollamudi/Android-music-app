@@ -37,9 +37,11 @@ import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,10 +75,12 @@ import com.example.data.model.HomeShelf
 import com.example.data.model.MediaCardItem
 import com.example.data.model.MediaItemType
 import com.example.data.model.PlaybackState
+import com.example.data.model.ReleaseInfo
 import com.example.data.model.Track
 import com.example.ui.components.HomeShimmerPlaceholder
 import com.example.ui.components.NaadaArtwork
 import com.example.ui.components.NaadaWordmark
+import com.example.ui.components.UpdateAvailableBanner
 import com.example.ui.components.formatDuration
 import com.example.ui.theme.LocalSongPalette
 import com.example.ui.theme.MehfilHairlineBorder
@@ -128,6 +132,12 @@ fun HomeScreen(
     onTogglePlayPause: () -> Unit,
     onAddToPlaylist: (Track) -> Unit = {},
     onAddToQueue: (Track) -> Unit = {},
+    onPlayNext: (Track) -> Unit = {},
+    pinnedTrackIds: Set<String> = emptySet(),
+    onToggleOffline: (Track) -> Unit = {},
+    availableUpdate: ReleaseInfo? = null,
+    onOpenUpdateDetails: () -> Unit = {},
+    onDismissUpdateBanner: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSongPalette.current
@@ -248,6 +258,18 @@ fun HomeScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
+            // 0. Optional non-intrusive GitHub Release update banner
+            if (availableUpdate != null) {
+                item(key = "update_banner") {
+                    UpdateAvailableBanner(
+                        release = availableUpdate,
+                        onOpenDetails = onOpenUpdateDetails,
+                        onDismiss = onDismissUpdateBanner,
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                }
+            }
+
             // 1. Editorial Hero Card
             item(key = "hero_banner") {
                 Box(
@@ -493,8 +515,11 @@ fun HomeScreen(
                         onRowClick = {
                             if (isCurrent) onTogglePlayPause() else onPlayTrack(track, verticalTracks)
                         },
+                        onPlayNext = { onPlayNext(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
                         onAddToQueue = { onAddToQueue(track) },
+                        isPinnedOffline = track.id in pinnedTrackIds,
+                        onToggleOffline = { onToggleOffline(track) },
                         modifier = Modifier.padding(horizontal = 20.dp)
                     )
                 }
@@ -698,14 +723,18 @@ fun EditorialTrackRow(
     isCurrent: Boolean,
     isPlaying: Boolean,
     onRowClick: () -> Unit,
+    onPlayNext: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onAddToQueue: (() -> Unit)? = null,
+    isPinnedOffline: Boolean = false,
+    onToggleOffline: (() -> Unit)? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSongPalette.current
     var menuExpanded by remember { mutableStateOf(false) }
-    val hasMenu = onAddToPlaylist != null || onAddToQueue != null || onRemoveFromPlaylist != null
+    val hasMenu = onPlayNext != null || onAddToPlaylist != null || onAddToQueue != null ||
+        onToggleOffline != null || onRemoveFromPlaylist != null
 
     Row(
         modifier = modifier
@@ -751,6 +780,14 @@ fun EditorialTrackRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
+                if (isPinnedOffline) {
+                    Icon(
+                        imageVector = Icons.Rounded.OfflinePin,
+                        contentDescription = "Saved offline",
+                        tint = palette.accentSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
                 if (track.isNativeStream) {
                     Text(
                         text = "Native",
@@ -806,19 +843,19 @@ fun EditorialTrackRow(
                     onDismissRequest = { menuExpanded = false },
                     modifier = Modifier.background(MehfilSurfaceDark)
                 ) {
-                    if (onAddToPlaylist != null) {
+                    if (onPlayNext != null) {
                         DropdownMenuItem(
-                            text = { Text("Add to playlist", color = MehfilTextPrimary) },
+                            text = { Text("Play next", color = MehfilTextPrimary) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    imageVector = Icons.Rounded.PlaylistPlay,
                                     contentDescription = null,
-                                    tint = palette.accent
+                                    tint = palette.accentSecondary
                                 )
                             },
                             onClick = {
                                 menuExpanded = false
-                                onAddToPlaylist()
+                                onPlayNext()
                             }
                         )
                     }
@@ -835,6 +872,43 @@ fun EditorialTrackRow(
                             onClick = {
                                 menuExpanded = false
                                 onAddToQueue()
+                            }
+                        )
+                    }
+                    if (onAddToPlaylist != null) {
+                        DropdownMenuItem(
+                            text = { Text("Add to playlist", color = MehfilTextPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    contentDescription = null,
+                                    tint = palette.accent
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onAddToPlaylist()
+                            }
+                        )
+                    }
+                    if (onToggleOffline != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isPinnedOffline) "Remove offline copy" else "Save for offline",
+                                    color = MehfilTextPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.OfflinePin,
+                                    contentDescription = null,
+                                    tint = if (isPinnedOffline) palette.accentSecondary else MehfilTextSecondary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleOffline()
                             }
                         )
                     }

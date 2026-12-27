@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import android.util.LruCache
+import com.example.data.backup.BackupPayload
+import com.example.data.backup.NaadaBackupManager
 import com.example.data.local.LikedTrackEntity
 import com.example.data.local.NaadaDao
 import com.example.data.local.PlaylistEntity
@@ -12,6 +14,8 @@ import com.example.data.local.SessionStore
 import com.example.data.model.AddToPlaylistResult
 import com.example.data.model.DetailCollection
 import com.example.data.model.HomeShelf
+import com.example.data.model.ListeningStats
+import com.example.data.model.LocalProfile
 import com.example.data.model.MediaCardItem
 import com.example.data.model.MediaItemType
 import com.example.data.model.RepeatMode
@@ -23,9 +27,11 @@ import com.example.data.model.UserSession
 import com.example.data.remote.LrcLibClient
 import com.example.data.remote.LyricsPayload
 import com.example.data.remote.NaadaApiClient
+import com.example.player.StreamMatchValidator
 import com.example.ui.theme.AccentPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -46,6 +52,9 @@ class NaadaRepository(
 
     val unauthorizedEvents = api.unauthorizedEvents
     val sessionFlow: Flow<UserSession> = sessionStore.sessionFlow
+    val localProfileFlow: Flow<LocalProfile> = sessionStore.localProfileFlow
+    val audioCacheCapMbFlow: Flow<Int> = sessionStore.audioCacheCapMbFlow
+    val pinnedTrackIdsFlow: Flow<Set<String>> = sessionStore.pinnedTrackIdsFlow
     val themeFlow: Flow<AccentPreset> = sessionStore.themeFlow
     val volumeFlow: Flow<Float> = sessionStore.volumeFlow
     val shuffleFlow: Flow<Boolean> = sessionStore.shuffleFlow
@@ -78,6 +87,17 @@ class NaadaRepository(
                 tracks = playlistTracks
             )
         }
+    }
+
+    val listeningStatsFlow: Flow<ListeningStats> = combine(
+        sessionStore.rawStatsFlow,
+        likedTracksFlow,
+        userPlaylistsFlow
+    ) { raw, liked, playlists ->
+        raw.copy(
+            likedCount = liked.size,
+            playlistCount = playlists.size
+        )
     }
 
     suspend fun login(username: String, password: String): Result<UserSession> =
@@ -146,7 +166,83 @@ class NaadaRepository(
 
     suspend fun fetchAlbum(id: String): Result<DetailCollection> = api.fetchAlbum(id)
     suspend fun fetchPlaylist(id: String): Result<DetailCollection> = api.fetchPlaylist(id)
-    suspend fun fetchArtist(id: String): Result<DetailCollection> = api.fetchArtist(id)
+
+    suspend fun fetchArtist(
+        id: String,
+        fallbackName: String = "",
+        fallbackArtworkUrl: String = ""
+    ): Result<DetailCollection> {
+        val cleanFallbackName = fallbackName.trim().takeUnless {
+            it.isBlank() || StreamMatchValidator.isPlaceholderArtist(it)
+        }.orEmpty()
+
+        val apiResult = api.fetchArtist(id, cleanFallbackName, fallbackArtworkUrl)
+        val detail = apiResult.getOrNull()
+
+        val safeTitle = when {
+            detail != null &&
+                detail.title.isNotBlank() &&
+                !StreamMatchValidator.isPlaceholderArtist(detail.title) &&
+                !detail.title.equals("Collection", ignoreCase = true) -> detail.title
+            cleanFallbackName.isNotBlank() -> cleanFallbackName
+            detail != null && detail.title.isNotBlank() -> detail.title
+            else -> "Artist"
+        }
+
+        val safeSubtitle = when {
+            detail != null &&
+                detail.subtitle.isNotBlank() &&
+                !detail.subtitle.equals("Unknown Artist", ignoreCase = true) -> detail.subtitle
+            else -> "Artist"
+        }
+
+        if (detail != null && detail.tracks.isNotEmpty()) {
+            return Result.success(
+                detail.copy(
+                    title = safeTitle,
+                    subtitle = safeSubtitle,
+                    artworkUrl = detail.artworkUrl.ifBlank { fallbackArtworkUrl }
+                )
+            )
+        }
+
+        // Backend returned 0 tracks (common for international artists like Dua Lipa) or failed:
+        // fall back to searching by the artist name so top songs populate and Play All is enabled.
+        if (safeTitle.isNotBlank() && !StreamMatchValidator.isPlaceholderArtist(safeTitle)) {
+            val searchTracks = searchSilent(safeTitle).getOrNull()?.tracks.orEmpty()
+            if (searchTracks.isNotEmpty()) {
+                val matched = searchTracks.filter {
+                    StreamMatchValidator.artistMatches(safeTitle, it.artist)
+                }
+                val finalTracks = if (matched.isNotEmpty()) matched else searchTracks
+                val resolvedArt = detail?.artworkUrl?.takeIf { it.isNotBlank() }
+                    ?: fallbackArtworkUrl.takeIf { it.isNotBlank() }
+                    ?: finalTracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty()
+                return Result.success(
+                    DetailCollection(
+                        id = detail?.id?.ifBlank { id } ?: id,
+                        title = safeTitle,
+                        subtitle = safeSubtitle,
+                        artworkUrl = resolvedArt,
+                        type = MediaItemType.ARTIST,
+                        tracks = finalTracks
+                    )
+                )
+            }
+        }
+
+        if (detail != null) {
+            return Result.success(
+                detail.copy(
+                    title = safeTitle,
+                    subtitle = safeSubtitle,
+                    artworkUrl = detail.artworkUrl.ifBlank { fallbackArtworkUrl }
+                )
+            )
+        }
+        return apiResult
+    }
+
     suspend fun fetchLyrics(trackId: String): String? = api.fetchLyrics(trackId)
 
     /**
@@ -255,6 +351,76 @@ class NaadaRepository(
     suspend fun setVolume(volume: Float) = sessionStore.saveVolume(volume)
     suspend fun setShuffle(enabled: Boolean) = sessionStore.saveShuffle(enabled)
     suspend fun setRepeat(mode: RepeatMode) = sessionStore.saveRepeat(mode)
+
+    suspend fun getLocalProfile(): LocalProfile = sessionStore.getLocalProfile()
+    suspend fun saveLocalProfile(displayName: String, favoriteGenres: List<String>, onboarded: Boolean = true) =
+        sessionStore.saveLocalProfile(displayName, favoriteGenres, onboarded)
+
+    suspend fun recordTrackPlayed() = sessionStore.incrementTrackPlayed()
+    suspend fun addListeningDuration(deltaMs: Long) = sessionStore.addListeningDuration(deltaMs)
+
+    suspend fun getAudioCacheCapMb(): Int = sessionStore.getAudioCacheCapMb()
+    suspend fun setAudioCacheCapMb(capMb: Int) = sessionStore.saveAudioCacheCapMb(capMb)
+    suspend fun setTrackPinned(trackId: String, pinned: Boolean) = sessionStore.setTrackPinned(trackId, pinned)
+    suspend fun clearPinnedTracks() = sessionStore.clearPinnedTracks()
+
+    suspend fun exportBackupJson(): String {
+        val profile = sessionStore.getLocalProfile()
+        val theme = themeFlow.first()
+        val stats = sessionStore.rawStatsFlow.first()
+        val liked = likedTracksFlow.first()
+        val playlists = userPlaylistsFlow.first()
+        return NaadaBackupManager.exportToJson(
+            profile = profile,
+            theme = theme,
+            tracksPlayed = stats.tracksPlayed,
+            totalListeningMs = stats.totalListeningMs,
+            likedTracks = liked,
+            playlists = playlists
+        )
+    }
+
+    suspend fun importBackupJson(rawJson: String): Result<BackupPayload> {
+        val parsed = NaadaBackupManager.parseFromJson(rawJson)
+        val payload = parsed.getOrElse { return Result.failure(it) }
+
+        if (payload.profile.displayName.isNotBlank() || payload.profile.favoriteGenres.isNotEmpty()) {
+            sessionStore.saveLocalProfile(
+                displayName = payload.profile.displayName,
+                favoriteGenres = payload.profile.favoriteGenres,
+                onboarded = true
+            )
+        }
+        payload.theme?.let { sessionStore.saveTheme(it) }
+        sessionStore.restoreStats(
+            tracksPlayed = payload.tracksPlayed,
+            totalListeningMs = payload.totalListeningMs
+        )
+
+        payload.likedTracks.forEach { track ->
+            dao.insertLikedTrack(LikedTrackEntity.fromTrack(track))
+        }
+
+        val existingPlaylists = dao.observePlaylists().first()
+        val existingByName = existingPlaylists.associateBy { it.name.lowercase() }
+        payload.playlists.forEach { pl ->
+            val targetId = existingByName[pl.name.lowercase()]?.id ?: pl.id.ifBlank { "pl_${UUID.randomUUID()}" }
+            if (existingByName[pl.name.lowercase()] == null) {
+                dao.insertPlaylist(
+                    PlaylistEntity(
+                        id = targetId,
+                        name = pl.name,
+                        description = pl.description,
+                        createdAt = if (pl.createdAt > 0L) pl.createdAt else System.currentTimeMillis()
+                    )
+                )
+            }
+            pl.tracks.forEach { track ->
+                addTrackToPlaylist(targetId, track)
+            }
+        }
+        return Result.success(payload)
+    }
 
     suspend fun getCachedHomeShelves(): List<HomeShelf> {
         val raw = sessionStore.getCachedHomeJson()

@@ -10,16 +10,24 @@ import com.example.data.local.NaadaDatabase
 import com.example.data.local.SessionStore
 import com.example.data.remote.LrcLibClient
 import com.example.data.remote.NaadaApiClient
+import com.example.data.remote.UpdateChecker
 import com.example.data.repository.NaadaRepository
+import com.example.player.AudioCacheManager
 import com.example.player.NaadaPlaybackController
 import com.example.player.OkHttpNewPipeDownloader
 import com.example.player.OnDeviceStreamResolver
 import com.example.ui.theme.DynamicColorEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 class AppContainer(context: Context) {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     // Shared OkHttp base client reusing a single TLS ConnectionPool & Dispatcher across the app.
     val sharedOkHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
@@ -33,7 +41,13 @@ class AppContainer(context: Context) {
     val database = NaadaDatabase.getInstance(context)
     val apiClient = NaadaApiClient(sessionStore, sharedOkHttpClient)
     val lrcLibClient = LrcLibClient(sharedOkHttpClient)
+    val updateChecker = UpdateChecker(sharedOkHttpClient)
     val repository = NaadaRepository(apiClient, sessionStore, database.naadaDao(), lrcLibClient)
+    val audioCacheManager = AudioCacheManager.getInstance(context).also { cache ->
+        appScope.launch {
+            cache.setMaxCacheSizeMb(repository.getAudioCacheCapMb())
+        }
+    }
 
     private val imageOkHttpClient = sharedOkHttpClient.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -68,7 +82,8 @@ class AppContainer(context: Context) {
     val playbackController = NaadaPlaybackController(
         context = context,
         repository = repository,
-        streamResolver = streamResolver
+        streamResolver = streamResolver,
+        audioCacheManager = audioCacheManager
     )
 }
 

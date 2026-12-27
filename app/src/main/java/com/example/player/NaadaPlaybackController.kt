@@ -2,7 +2,9 @@ package com.example.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Bundle
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
@@ -10,11 +12,13 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.example.data.model.ActiveEngine
 import com.example.data.model.PlaybackState
 import com.example.data.model.PlaybackUiEvent
 import com.example.data.model.RepeatMode
+import com.example.data.model.SleepTimerOption
 import com.example.data.model.StreamResolution
 import com.example.data.model.Track
 import com.example.data.repository.NaadaRepository
@@ -48,7 +52,8 @@ import java.util.concurrent.ConcurrentHashMap
 class NaadaPlaybackController(
     private val context: Context,
     private val repository: NaadaRepository,
-    private val streamResolver: OnDeviceStreamResolver
+    private val streamResolver: OnDeviceStreamResolver,
+    private val audioCacheManager: AudioCacheManager
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -65,6 +70,8 @@ class NaadaPlaybackController(
     private var lyricsJob: Job? = null
     private var progressJob: Job? = null
     private var prefetchJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var pendingStatsMs: Long = 0L
 
     private data class CachedDirectUrl(val url: String, val cachedAtMs: Long)
 
@@ -72,6 +79,16 @@ class NaadaPlaybackController(
     private var activeStreamSource: String = SOURCE_NONE
     private var activeVideoId: String? = null
     private val refreshedOnErrorIds = mutableSetOf<String>()
+
+    @Volatile
+    private var youtubeBotBlockedUntilMs: Long = 0L
+
+    private fun isYoutubeBotBlockCooldownActive(): Boolean =
+        System.currentTimeMillis() < youtubeBotBlockedUntilMs
+
+    private fun markYoutubeBotBlocked() {
+        youtubeBotBlockedUntilMs = System.currentTimeMillis() + BOT_BLOCK_COOLDOWN_MS
+    }
 
     private val exoListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -98,8 +115,16 @@ class NaadaPlaybackController(
                     scheduleNextTrackPrefetch()
                 }
                 Player.STATE_ENDED -> {
-                    Log.d(TAG, "ExoPlayer STATE_ENDED track='${_state.value.currentTrack?.title}' — advancing queue")
-                    skipNext(autoAdvanced = true)
+                    if (_state.value.sleepTimerOption == SleepTimerOption.END_OF_TRACK) {
+                        Log.d(TAG, "Sleep timer END_OF_TRACK reached — pausing playback")
+                        clearSleepTimer()
+                        mediaController?.pause()
+                        _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                        _events.tryEmit(PlaybackUiEvent.Message("Sleep timer paused playback"))
+                    } else {
+                        Log.d(TAG, "ExoPlayer STATE_ENDED track='${_state.value.currentTrack?.title}' — advancing queue")
+                        skipNext(autoAdvanced = true)
+                    }
                 }
                 Player.STATE_IDLE -> {
                     _state.update { it.copy(isBuffering = false) }
@@ -129,6 +154,7 @@ class NaadaPlaybackController(
                         title = currentTrack.title,
                         artist = currentTrack.artist,
                         videoId = activeVideoId,
+                        targetDurationMs = currentTrack.durationMs,
                         forceRefresh = true
                     )
                     if (_state.value.currentTrack?.id != currentTrack.id) return@launch
@@ -196,7 +222,8 @@ class NaadaPlaybackController(
         progressJob?.cancel()
         progressJob = scope.launch {
             while (isActive) {
-                val interval = if (_state.value.isPlaying) 200L else 500L
+                val isPlaying = _state.value.isPlaying
+                val interval = if (isPlaying) 200L else 500L
                 delay(interval)
                 val current = _state.value
                 val controller = mediaController
@@ -205,6 +232,14 @@ class NaadaPlaybackController(
                     val dur = controller.duration.takeIf { it > 0L } ?: current.durationMs
                     if (pos != current.positionMs || dur != current.durationMs) {
                         _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                    }
+                    if (isPlaying) {
+                        pendingStatsMs += interval
+                        if (pendingStatsMs >= 10_000L) {
+                            val toFlush = pendingStatsMs
+                            pendingStatsMs = 0L
+                            runCatching { repository.addListeningDuration(toFlush) }
+                        }
                     }
                 }
             }
@@ -245,6 +280,7 @@ class NaadaPlaybackController(
                 positionMs = 0L,
                 durationMs = track.durationMs,
                 activeEngine = ActiveEngine.NONE,
+                activeStreamSource = SOURCE_NONE,
                 activeYouTubeVideoId = null,
                 lyrics = track.lyrics,
                 syncedLyrics = emptyList(),
@@ -255,9 +291,10 @@ class NaadaPlaybackController(
 
         Log.d(TAG, "playTrack requested title='${track.title}' artist='${track.artist}' id='${track.id}' native=${track.isNativeStream}")
 
-        // Record play history locally in Room.
+        // Record play history and listening stats locally.
         scope.launch {
             runCatching { repository.recordRecentTrack(track) }
+            runCatching { repository.recordTrackPlayed() }
         }
 
         // Fetch time-synced LRCLib lyrics (with backend plain fallback) in parallel without blocking audio.
@@ -274,10 +311,18 @@ class NaadaPlaybackController(
             }
         }
 
-        // 3. Resolve stream: Priority 1 prefetched or JioSaavn 302 -> ExoPlayer; Priority 2 NewPipeExtractor -> ExoPlayer.
+        // 3. Resolve stream: Offline cache -> Prefetched JioSaavn 302 -> /stream -> NewPipeExtractor.
         resolveJob = scope.launch {
             val startedAtMs = System.currentTimeMillis()
             try {
+                // If already cached offline in SimpleCache, play immediately with a stable dummy/cached URI.
+                if (audioCacheManager.isTrackCached(track.id)) {
+                    val cachedRef = prefetchedNativeStreams[track.id]?.url ?: "https://offline.naada.local/${track.id}"
+                    Log.d(TAG, "source=OFFLINE_CACHE track='${track.title}' resolveMs=0")
+                    playViaExoPlayer(track, cachedRef, SOURCE_OFFLINE_CACHE, null)
+                    return@launch
+                }
+
                 // Use prefetched native stream URL immediately if still fresh.
                 val cachedNative = prefetchedNativeStreams[track.id]?.takeIf {
                     System.currentTimeMillis() - it.cachedAtMs <= NATIVE_PREFETCH_TTL_MS
@@ -294,10 +339,38 @@ class NaadaPlaybackController(
                 val resolution = backendResult.getOrNull()
                 when (resolution) {
                     is StreamResolution.DirectAudio -> {
-                        val elapsed = System.currentTimeMillis() - startedAtMs
-                        prefetchedNativeStreams[track.id] = CachedDirectUrl(resolution.url, System.currentTimeMillis())
-                        Log.d(TAG, "source=$SOURCE_NATIVE_SAAVN track='${track.title}' resolveMs=$elapsed")
-                        playViaExoPlayer(track, resolution.url, SOURCE_NATIVE_SAAVN, null)
+                        val hasMetadata = !resolution.matchedTitle.isNullOrBlank() ||
+                            !resolution.matchedArtist.isNullOrBlank() ||
+                            (resolution.matchedDurationMs != null && resolution.matchedDurationMs > 0L)
+
+                        val rejectionReason = if (!track.isNativeStream && !hasMetadata) {
+                            "international track returned unverified native redirect"
+                        } else {
+                            StreamMatchValidator.validateNativeSaavnMatch(
+                                requestedTitle = track.title,
+                                requestedArtist = track.artist,
+                                requestedDurationMs = track.durationMs,
+                                matchedTitle = resolution.matchedTitle,
+                                matchedArtist = resolution.matchedArtist,
+                                matchedDurationMs = resolution.matchedDurationMs
+                            )
+                        }
+
+                        if (rejectionReason != null) {
+                            Log.w(
+                                TAG,
+                                "Rejected NATIVE_SAAVN for '${track.title}' ($rejectionReason) — resolving via ON_DEVICE_NEWPIPE"
+                            )
+                            resolveOnDeviceAndPlay(track, videoId = null, startedAtMs = startedAtMs)
+                        } else {
+                            val elapsed = System.currentTimeMillis() - startedAtMs
+                            prefetchedNativeStreams[track.id] = CachedDirectUrl(resolution.url, System.currentTimeMillis())
+                            Log.d(
+                                TAG,
+                                "source=$SOURCE_NATIVE_SAAVN matchedTitle='${resolution.matchedTitle ?: track.title}' matchedChannel='${resolution.matchedArtist ?: track.artist}' matchedDurationSec=${(resolution.matchedDurationMs ?: track.durationMs) / 1000L} resolveMs=$elapsed"
+                            )
+                            playViaExoPlayer(track, resolution.url, SOURCE_NATIVE_SAAVN, null)
+                        }
                     }
                     is StreamResolution.YouTube -> {
                         Log.d(
@@ -321,30 +394,172 @@ class NaadaPlaybackController(
         }
     }
 
+    /**
+     * Forces a fresh on-device NewPipeExtractor official-audio search (bypassing all caches and
+     * backend redirects) and resumes at the current playback position.
+     */
+    fun tryAlternateAudioSource() {
+        val current = _state.value
+        val track = current.currentTrack ?: return
+        val resumePosMs = (mediaController?.currentPosition ?: current.positionMs).coerceAtLeast(0L)
+
+        resolveJob?.cancel()
+        prefetchJob?.cancel()
+        prefetchedNativeStreams.remove(track.id)
+        streamResolver.invalidate(track.title, track.artist, activeVideoId)
+
+        _state.update { it.copy(isBuffering = true, errorMessage = null) }
+        _events.tryEmit(PlaybackUiEvent.Message("Finding alternate audio source…"))
+
+        resolveJob = scope.launch {
+            val startedAtMs = System.currentTimeMillis()
+            val result = streamResolver.resolve(
+                title = track.title,
+                artist = track.artist,
+                videoId = null,
+                targetDurationMs = track.durationMs,
+                forceRefresh = true
+            )
+            if (_state.value.currentTrack?.id != track.id) return@launch
+            val elapsed = System.currentTimeMillis() - startedAtMs
+            result.onSuccess { stream ->
+                Log.d(
+                    TAG,
+                    "source=$SOURCE_ON_DEVICE_NEWPIPE mode=ALTERNATE matchedTitle='${stream.videoTitle}' matchedChannel='${stream.matchedChannel}' matchedDurationSec=${stream.matchedDurationSec} resumePosMs=$resumePosMs resolveMs=$elapsed"
+                )
+                playViaExoPlayer(
+                    track = track,
+                    audioUrl = stream.url,
+                    sourceTag = SOURCE_ON_DEVICE_NEWPIPE,
+                    videoId = null,
+                    startPositionMs = resumePosMs
+                )
+                _events.tryEmit(PlaybackUiEvent.Message("Switched to alternate audio"))
+            }.onFailure { err ->
+                if (OnDeviceStreamResolver.isBotBlockedError(err)) {
+                    markYoutubeBotBlocked()
+                    val saavnMatch = resolveValidatedSaavnFallback(track)
+                    if (saavnMatch != null && _state.value.currentTrack?.id == track.id) {
+                        playViaExoPlayer(
+                            track = track,
+                            audioUrl = saavnMatch,
+                            sourceTag = SOURCE_NATIVE_SAAVN,
+                            videoId = null,
+                            startPositionMs = resumePosMs
+                        )
+                        _events.tryEmit(PlaybackUiEvent.Message("Switched to native audio match"))
+                        return@launch
+                    }
+                }
+                _state.update { it.copy(isBuffering = false) }
+                _events.tryEmit(
+                    PlaybackUiEvent.Message(
+                        if (OnDeviceStreamResolver.isBotBlockedError(err)) {
+                            "YouTube requires sign-in on this network"
+                        } else {
+                            "No alternate source found"
+                        }
+                    )
+                )
+                Log.w(TAG, "Alternate audio lookup failed for '${track.title}': ${err.message}")
+            }
+        }
+    }
+
+    /**
+     * Searches JioSaavn for a strictly validated native match (title, primary artist, cleanliness,
+     * and ±10s duration) when YouTube blocks anonymous watch access on the current IP.
+     */
+    private suspend fun resolveValidatedSaavnFallback(track: Track): String? {
+        val primaryArtist = StreamMatchValidator.extractPrimaryArtist(track.artist)
+        val query = listOf(track.title.trim(), primaryArtist)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (query.isBlank()) return null
+
+        val searchTracks = runCatching {
+            repository.searchSilent(query).getOrNull()?.tracks.orEmpty()
+        }.getOrDefault(emptyList())
+
+        val candidates = searchTracks.filter { cand ->
+            cand.isNativeStream &&
+                cand.id != track.id &&
+                StreamMatchValidator.titleMatches(track.title, cand.title) &&
+                StreamMatchValidator.validateNativeSaavnMatch(
+                    requestedTitle = track.title,
+                    requestedArtist = track.artist,
+                    requestedDurationMs = track.durationMs,
+                    matchedTitle = cand.title,
+                    matchedArtist = cand.artist,
+                    matchedDurationMs = cand.durationMs
+                ) == null
+        }.take(3)
+
+        for (candidate in candidates) {
+            val res = repository.resolveStream(candidate.id).getOrNull()
+            if (res is StreamResolution.DirectAudio) {
+                val rejection = StreamMatchValidator.validateNativeSaavnMatch(
+                    requestedTitle = track.title,
+                    requestedArtist = track.artist,
+                    requestedDurationMs = track.durationMs,
+                    matchedTitle = res.matchedTitle ?: candidate.title,
+                    matchedArtist = res.matchedArtist ?: candidate.artist,
+                    matchedDurationMs = res.matchedDurationMs ?: candidate.durationMs
+                )
+                if (rejection == null) {
+                    prefetchedNativeStreams[track.id] = CachedDirectUrl(res.url, System.currentTimeMillis())
+                    Log.d(
+                        TAG,
+                        "source=$SOURCE_NATIVE_SAAVN fallback=VALIDATED_SEARCH matchedTitle='${candidate.title}' matchedChannel='${candidate.artist}' matchedDurationSec=${candidate.durationMs / 1000L}"
+                    )
+                    return res.url
+                }
+            }
+        }
+        return null
+    }
+
     private suspend fun resolveOnDeviceAndPlay(
         track: Track,
         videoId: String?,
-        startedAtMs: Long
+        startedAtMs: Long,
+        startPositionMs: Long = 0L
     ) {
+        // If YouTube recently flagged this IP with a bot check, try a strictly validated
+        // JioSaavn native match first for instant playback without hammering YouTube.
+        if (isYoutubeBotBlockCooldownActive()) {
+            val saavnUrl = resolveValidatedSaavnFallback(track)
+            if (_state.value.currentTrack?.id != track.id) return
+            if (saavnUrl != null) {
+                playViaExoPlayer(track, saavnUrl, SOURCE_NATIVE_SAAVN, null, startPositionMs)
+                return
+            }
+        }
+
         // Attempt 1 (uses 2h TTL cache when available).
         var result = streamResolver.resolve(
             title = track.title,
             artist = track.artist,
             videoId = videoId,
+            targetDurationMs = track.durationMs,
             forceRefresh = false
         )
         if (_state.value.currentTrack?.id != track.id) return
 
-        // One retry on failure with a fresh lookup.
-        if (result.isFailure) {
+        val firstError = result.exceptionOrNull()
+        val botBlocked = OnDeviceStreamResolver.isBotBlockedError(firstError)
+
+        // One retry on transient failure ONLY — never retry when YouTube returned a bot check.
+        if (result.isFailure && !botBlocked) {
             Log.w(
                 TAG,
-                "source=$SOURCE_ON_DEVICE_NEWPIPE attempt=1 failed for '${track.title}' (${result.exceptionOrNull()?.message}) — retrying once"
+                "source=$SOURCE_ON_DEVICE_NEWPIPE attempt=1 failed for '${track.title}' (${firstError?.message}) — retrying once"
             )
             result = streamResolver.resolve(
                 title = track.title,
                 artist = track.artist,
                 videoId = videoId,
+                targetDurationMs = track.durationMs,
                 forceRefresh = true
             )
             if (_state.value.currentTrack?.id != track.id) return
@@ -352,18 +567,40 @@ class NaadaPlaybackController(
 
         val elapsed = System.currentTimeMillis() - startedAtMs
         result.onSuccess { stream ->
+            youtubeBotBlockedUntilMs = 0L
             Log.d(
                 TAG,
-                "source=$SOURCE_ON_DEVICE_NEWPIPE track='${track.title}' format=${stream.formatName} bitrate=${stream.bitrateKbps}kbps resolveMs=$elapsed"
+                "source=$SOURCE_ON_DEVICE_NEWPIPE matchedTitle='${stream.videoTitle}' matchedChannel='${stream.matchedChannel}' matchedDurationSec=${stream.matchedDurationSec} format=${stream.formatName} bitrate=${stream.bitrateKbps}kbps resolveMs=$elapsed"
             )
-            playViaExoPlayer(track, stream.url, SOURCE_ON_DEVICE_NEWPIPE, videoId)
+            playViaExoPlayer(track, stream.url, SOURCE_ON_DEVICE_NEWPIPE, videoId, startPositionMs)
         }.onFailure { err ->
-            Log.e(
-                TAG,
-                "source=$SOURCE_ON_DEVICE_NEWPIPE FAILED after retry track='${track.title}' resolveMs=$elapsed err=${err.message}",
-                err
-            )
-            showPlaybackFailure("Could not resolve audio stream for this track", err)
+            val isBlocked = OnDeviceStreamResolver.isBotBlockedError(err)
+            if (isBlocked) {
+                markYoutubeBotBlocked()
+                Log.w(
+                    TAG,
+                    "source=$SOURCE_ON_DEVICE_NEWPIPE BOT_BLOCKED track='${track.title}' resolveMs=$elapsed — trying validated JioSaavn fallback"
+                )
+            } else {
+                Log.w(
+                    TAG,
+                    "source=$SOURCE_ON_DEVICE_NEWPIPE failed track='${track.title}' resolveMs=$elapsed err=${err.message} — trying validated JioSaavn fallback"
+                )
+            }
+
+            val fallbackSaavnUrl = resolveValidatedSaavnFallback(track)
+            if (_state.value.currentTrack?.id != track.id) return
+            if (fallbackSaavnUrl != null) {
+                playViaExoPlayer(track, fallbackSaavnUrl, SOURCE_NATIVE_SAAVN, null, startPositionMs)
+                return
+            }
+
+            val message = if (isBlocked) {
+                "YouTube requires sign-in on this network — no alternate direct stream found"
+            } else {
+                "Could not resolve audio stream for this track"
+            }
+            showPlaybackFailure(message, if (isBlocked) null else err)
         }
     }
 
@@ -371,7 +608,8 @@ class NaadaPlaybackController(
         track: Track,
         audioUrl: String,
         sourceTag: String,
-        videoId: String?
+        videoId: String?,
+        startPositionMs: Long = 0L
     ) {
         val controller = awaitMediaController()
         if (_state.value.currentTrack?.id != track.id) return
@@ -398,23 +636,29 @@ class NaadaPlaybackController(
         val item = MediaItem.Builder()
             .setMediaId(track.id)
             .setUri(audioUrl)
+            .setCustomCacheKey(track.id)
             .setMediaMetadata(metadata)
             .build()
 
         _state.update {
             it.copy(
                 activeEngine = ActiveEngine.EXOPLAYER,
+                activeStreamSource = sourceTag,
                 activeYouTubeVideoId = null,
                 isBuffering = true,
                 errorMessage = null
             )
         }
         controller.volume = _state.value.volume
-        controller.setMediaItem(item)
+        if (startPositionMs > 0L) {
+            controller.setMediaItem(item, startPositionMs)
+        } else {
+            controller.setMediaItem(item)
+        }
         controller.prepare()
         controller.playWhenReady = true
         controller.play()
-        Log.d(TAG, "ExoPlayer started source=$sourceTag track='${track.title}'")
+        Log.d(TAG, "ExoPlayer started source=$sourceTag track='${track.title}' startPositionMs=$startPositionMs")
         scheduleNextTrackPrefetch()
     }
 
@@ -446,16 +690,66 @@ class NaadaPlaybackController(
                 val res = repository.resolveStream(nextTrack.id).getOrNull()
                 when (res) {
                     is StreamResolution.DirectAudio -> {
-                        prefetchedNativeStreams[nextTrack.id] = CachedDirectUrl(res.url, System.currentTimeMillis())
-                        Log.d(TAG, "Prefetch cached NATIVE_SAAVN for '${nextTrack.title}'")
+                        val hasMeta = !res.matchedTitle.isNullOrBlank() ||
+                            !res.matchedArtist.isNullOrBlank() ||
+                            (res.matchedDurationMs != null && res.matchedDurationMs > 0L)
+                        val rejected = (!nextTrack.isNativeStream && !hasMeta) ||
+                            StreamMatchValidator.validateNativeSaavnMatch(
+                                requestedTitle = nextTrack.title,
+                                requestedArtist = nextTrack.artist,
+                                requestedDurationMs = nextTrack.durationMs,
+                                matchedTitle = res.matchedTitle,
+                                matchedArtist = res.matchedArtist,
+                                matchedDurationMs = res.matchedDurationMs
+                            ) != null
+                        if (rejected) {
+                            if (!isYoutubeBotBlockCooldownActive()) {
+                                val resNp = streamResolver.resolve(
+                                    nextTrack.title,
+                                    nextTrack.artist,
+                                    videoId = null,
+                                    targetDurationMs = nextTrack.durationMs,
+                                    forceRefresh = false
+                                )
+                                if (OnDeviceStreamResolver.isBotBlockedError(resNp.exceptionOrNull())) {
+                                    markYoutubeBotBlocked()
+                                }
+                                Log.d(TAG, "Prefetch routed to ON_DEVICE_NEWPIPE for '${nextTrack.title}'")
+                            }
+                        } else {
+                            prefetchedNativeStreams[nextTrack.id] = CachedDirectUrl(res.url, System.currentTimeMillis())
+                            Log.d(TAG, "Prefetch cached NATIVE_SAAVN for '${nextTrack.title}'")
+                        }
                     }
                     is StreamResolution.YouTube -> {
-                        streamResolver.resolve(nextTrack.title, nextTrack.artist, res.videoId, forceRefresh = false)
-                        Log.d(TAG, "Prefetch warmed ON_DEVICE_NEWPIPE for '${nextTrack.title}'")
+                        if (!isYoutubeBotBlockCooldownActive()) {
+                            val resNp = streamResolver.resolve(
+                                nextTrack.title,
+                                nextTrack.artist,
+                                res.videoId,
+                                targetDurationMs = nextTrack.durationMs,
+                                forceRefresh = false
+                            )
+                            if (OnDeviceStreamResolver.isBotBlockedError(resNp.exceptionOrNull())) {
+                                markYoutubeBotBlocked()
+                            }
+                            Log.d(TAG, "Prefetch warmed ON_DEVICE_NEWPIPE for '${nextTrack.title}'")
+                        }
                     }
                     null -> {
-                        streamResolver.resolve(nextTrack.title, nextTrack.artist, null, forceRefresh = false)
-                        Log.d(TAG, "Prefetch attempted ON_DEVICE_NEWPIPE for '${nextTrack.title}'")
+                        if (!isYoutubeBotBlockCooldownActive()) {
+                            val resNp = streamResolver.resolve(
+                                nextTrack.title,
+                                nextTrack.artist,
+                                null,
+                                targetDurationMs = nextTrack.durationMs,
+                                forceRefresh = false
+                            )
+                            if (OnDeviceStreamResolver.isBotBlockedError(resNp.exceptionOrNull())) {
+                                markYoutubeBotBlocked()
+                            }
+                            Log.d(TAG, "Prefetch attempted ON_DEVICE_NEWPIPE for '${nextTrack.title}'")
+                        }
                     }
                 }
             } catch (ce: CancellationException) {
@@ -475,6 +769,7 @@ class NaadaPlaybackController(
                 isPlaying = false,
                 isBuffering = false,
                 activeEngine = ActiveEngine.NONE,
+                activeStreamSource = SOURCE_NONE,
                 activeYouTubeVideoId = null,
                 errorMessage = userMessage
             )
@@ -572,20 +867,208 @@ class NaadaPlaybackController(
         playTrack(queue[prevIdx], queue)
     }
 
+    fun playNext(track: Track) {
+        _state.update { current ->
+            if (current.currentTrack == null) {
+                return@update current
+            }
+            val cleaned = current.queue.filterNot { it.id == track.id }.toMutableList()
+            val currentIdx = cleaned.indexOfFirst { it.id == current.currentTrack.id }.coerceAtLeast(0)
+            if (track.id == current.currentTrack.id) {
+                return@update current
+            }
+            val insertAt = (currentIdx + 1).coerceAtMost(cleaned.size)
+            cleaned.add(insertAt, track)
+            current.copy(queue = cleaned, currentIndex = currentIdx)
+        }
+        if (_state.value.currentTrack == null) {
+            playTrack(track, listOf(track))
+            return
+        }
+        _events.tryEmit(PlaybackUiEvent.Message("Playing \"${track.title}\" next"))
+        scheduleNextTrackPrefetch()
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        if (fromIndex == toIndex) return
+        _state.update { current ->
+            val list = current.queue.toMutableList()
+            if (fromIndex !in list.indices || toIndex !in list.indices) return@update current
+            val moved = list.removeAt(fromIndex)
+            list.add(toIndex, moved)
+            val newIdx = list.indexOfFirst { it.id == current.currentTrack?.id }
+            mediaController?.let { controller ->
+                if (controller.mediaItemCount == list.size && fromIndex < controller.mediaItemCount && toIndex < controller.mediaItemCount) {
+                    runCatching { controller.moveMediaItem(fromIndex, toIndex) }
+                }
+            }
+            current.copy(queue = list, currentIndex = newIdx)
+        }
+        scheduleNextTrackPrefetch()
+    }
+
     fun addToQueue(track: Track) {
         _state.update { current ->
             if (current.queue.any { it.id == track.id }) current
             else current.copy(queue = current.queue + track)
         }
         _events.tryEmit(PlaybackUiEvent.Message("Added \"${track.title}\" to queue"))
+        scheduleNextTrackPrefetch()
     }
 
     fun removeFromQueue(trackId: String) {
         _state.update { current ->
+            val removeIdx = current.queue.indexOfFirst { it.id == trackId }
             val updated = current.queue.filterNot { it.id == trackId }
             val newIdx = updated.indexOfFirst { it.id == current.currentTrack?.id }
+            mediaController?.let { controller ->
+                if (removeIdx >= 0 && controller.mediaItemCount == current.queue.size) {
+                    runCatching { controller.removeMediaItem(removeIdx) }
+                }
+            }
             current.copy(queue = updated, currentIndex = newIdx)
         }
+        scheduleNextTrackPrefetch()
+    }
+
+    fun setSleepTimer(option: SleepTimerOption) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+
+        if (option == SleepTimerOption.OFF) {
+            _state.update { it.copy(sleepTimerOption = SleepTimerOption.OFF, sleepTimerRemainingMs = 0L) }
+            _events.tryEmit(PlaybackUiEvent.Message("Sleep timer turned off"))
+            return
+        }
+
+        if (option == SleepTimerOption.END_OF_TRACK) {
+            _state.update { it.copy(sleepTimerOption = option, sleepTimerRemainingMs = -1L) }
+            _events.tryEmit(PlaybackUiEvent.Message("Playback will pause after this track"))
+            return
+        }
+
+        val totalMs = option.durationMs
+        _state.update { it.copy(sleepTimerOption = option, sleepTimerRemainingMs = totalMs) }
+        _events.tryEmit(PlaybackUiEvent.Message("Sleep timer set for ${option.label}"))
+
+        sleepTimerJob = scope.launch {
+            var remaining = totalMs
+            while (remaining > 0L && isActive) {
+                delay(1_000L)
+                remaining = (remaining - 1_000L).coerceAtLeast(0L)
+                _state.update { it.copy(sleepTimerRemainingMs = remaining) }
+            }
+            if (!isActive) return@launch
+
+            // Smooth 2-second fade-out before pausing and restoring user volume.
+            val controller = mediaController
+            val originalVolume = _state.value.volume
+            if (controller != null && controller.isPlaying) {
+                val steps = 10
+                for (step in steps downTo 1) {
+                    controller.volume = originalVolume * (step / steps.toFloat())
+                    delay(180L)
+                }
+                controller.pause()
+                controller.volume = originalVolume
+            }
+            clearSleepTimer()
+            _events.tryEmit(PlaybackUiEvent.Message("Sleep timer paused playback"))
+        }
+    }
+
+    private fun clearSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _state.update { it.copy(sleepTimerOption = SleepTimerOption.OFF, sleepTimerRemainingMs = 0L) }
+    }
+
+    fun requestAudioSessionId(onResult: (Int) -> Unit) {
+        val controller = mediaController
+        if (controller == null) {
+            onResult(AudioManager.AUDIO_SESSION_ID_GENERATE)
+            return
+        }
+        val future = controller.sendCustomCommand(
+            SessionCommand(NaadaPlaybackService.CMD_GET_AUDIO_SESSION_ID, Bundle.EMPTY),
+            Bundle.EMPTY
+        )
+        future.addListener(
+            {
+                val sessionId = runCatching {
+                    future.get().extras.getInt(
+                        NaadaPlaybackService.EXTRA_AUDIO_SESSION_ID,
+                        AudioManager.AUDIO_SESSION_ID_GENERATE
+                    )
+                }.getOrDefault(AudioManager.AUDIO_SESSION_ID_GENERATE)
+                onResult(sessionId)
+            },
+            ContextCompat.getMainExecutor(context)
+        )
+    }
+
+    suspend fun pinTrackForOffline(track: Track): Result<Unit> {
+        if (audioCacheManager.isTrackCached(track.id)) {
+            repository.setTrackPinned(track.id, true)
+            return Result.success(Unit)
+        }
+        val cachedUrl = prefetchedNativeStreams[track.id]?.url
+        val resolvedUrl = if (!cachedUrl.isNullOrBlank()) {
+            cachedUrl
+        } else {
+            val res = repository.resolveStream(track.id).getOrNull()
+            when (res) {
+                is StreamResolution.DirectAudio -> {
+                    val hasMeta = !res.matchedTitle.isNullOrBlank() ||
+                        !res.matchedArtist.isNullOrBlank() ||
+                        (res.matchedDurationMs != null && res.matchedDurationMs > 0L)
+                    val rejected = (!track.isNativeStream && !hasMeta) ||
+                        StreamMatchValidator.validateNativeSaavnMatch(
+                            requestedTitle = track.title,
+                            requestedArtist = track.artist,
+                            requestedDurationMs = track.durationMs,
+                            matchedTitle = res.matchedTitle,
+                            matchedArtist = res.matchedArtist,
+                            matchedDurationMs = res.matchedDurationMs
+                        ) != null
+                    if (rejected) {
+                        streamResolver.resolve(
+                            track.title,
+                            track.artist,
+                            videoId = null,
+                            targetDurationMs = track.durationMs
+                        ).getOrNull()?.url
+                    } else {
+                        res.url
+                    }
+                }
+                is StreamResolution.YouTube -> streamResolver.resolve(
+                    track.title,
+                    track.artist,
+                    res.videoId,
+                    targetDurationMs = track.durationMs
+                ).getOrNull()?.url
+                null -> streamResolver.resolve(
+                    track.title,
+                    track.artist,
+                    null,
+                    targetDurationMs = track.durationMs
+                ).getOrNull()?.url
+            }
+        }
+        if (resolvedUrl.isNullOrBlank()) {
+            return Result.failure(IllegalStateException("Could not resolve audio stream for offline save"))
+        }
+        val pinResult = audioCacheManager.pinTrack(track.id, resolvedUrl)
+        if (pinResult.isSuccess) {
+            repository.setTrackPinned(track.id, true)
+        }
+        return pinResult
+    }
+
+    suspend fun removeOfflineTrack(trackId: String) {
+        audioCacheManager.removeTrack(trackId)
+        repository.setTrackPinned(trackId, false)
     }
 
     fun clearError() {
@@ -597,6 +1080,12 @@ class NaadaPlaybackController(
         lyricsJob?.cancel()
         progressJob?.cancel()
         prefetchJob?.cancel()
+        sleepTimerJob?.cancel()
+        if (pendingStatsMs > 0L) {
+            val flush = pendingStatsMs
+            pendingStatsMs = 0L
+            scope.launch { runCatching { repository.addListeningDuration(flush) } }
+        }
         mediaController?.removeListener(exoListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
@@ -605,9 +1094,11 @@ class NaadaPlaybackController(
 
     companion object {
         private const val TAG = "NaadaPlayback"
-        private const val SOURCE_NONE = "NONE"
-        private const val SOURCE_NATIVE_SAAVN = "NATIVE_SAAVN"
-        private const val SOURCE_ON_DEVICE_NEWPIPE = "ON_DEVICE_NEWPIPE"
+        const val SOURCE_NONE = "NONE"
+        const val SOURCE_NATIVE_SAAVN = "NATIVE_SAAVN"
+        const val SOURCE_ON_DEVICE_NEWPIPE = "ON_DEVICE_NEWPIPE"
+        const val SOURCE_OFFLINE_CACHE = "OFFLINE_CACHE"
         private const val NATIVE_PREFETCH_TTL_MS = 30L * 60L * 1_000L
+        private const val BOT_BLOCK_COOLDOWN_MS = 2L * 60L * 1_000L
     }
 }

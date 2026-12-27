@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DetailCollection
+import com.example.data.model.MediaItemType
 import com.example.data.model.PlaybackState
 import com.example.data.model.Track
 import com.example.ui.components.NaadaArtwork
@@ -62,6 +63,9 @@ fun DetailScreen(
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onPlayNext: (Track) -> Unit = {},
+    pinnedTrackIds: Set<String> = emptySet(),
+    onToggleOffline: (Track) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -159,10 +163,18 @@ fun DetailScreen(
                         color = MehfilTextPrimary,
                         textAlign = TextAlign.Center
                     )
-                    if (collection.subtitle.isNotBlank()) {
+                    val safeSubtitle = if (
+                        collection.type == MediaItemType.ARTIST &&
+                        collection.subtitle.equals("Unknown Artist", ignoreCase = true)
+                    ) {
+                        "Artist"
+                    } else {
+                        collection.subtitle
+                    }
+                    if (safeSubtitle.isNotBlank()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = collection.subtitle,
+                            text = safeSubtitle,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MehfilTextSecondary,
                             textAlign = TextAlign.Center
@@ -214,18 +226,19 @@ fun DetailScreen(
             }
 
             items(collection.tracks, key = { it.id }) { track ->
-                Box(modifier = Modifier.padding(horizontal = 8.dp)) {
-                    NaadaTrackRow(
-                        track = track,
-                        isCurrent = playbackState.currentTrack?.id == track.id,
-                        isPlaying = playbackState.isPlaying,
-                        isLiked = track.id in likedIds,
-                        onClick = { onPlayTrack(track, collection.tracks) },
-                        onToggleLike = { onToggleLike(track) },
-                        onAddToQueue = { onAddToQueue(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) }
-                    )
-                }
+                val isCurrent = playbackState.currentTrack?.id == track.id
+                EditorialTrackRow(
+                    track = track,
+                    isCurrent = isCurrent,
+                    isPlaying = isCurrent && playbackState.isPlaying,
+                    onRowClick = { onPlayTrack(track, collection.tracks) },
+                    onPlayNext = { onPlayNext(track) },
+                    onAddToQueue = { onAddToQueue(track) },
+                    onAddToPlaylist = { onAddToPlaylist(track) },
+                    isPinnedOffline = track.id in pinnedTrackIds,
+                    onToggleOffline = { onToggleOffline(track) },
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
             }
         }
     }

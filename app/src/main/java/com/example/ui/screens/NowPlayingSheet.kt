@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,7 +35,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
@@ -42,6 +46,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
@@ -50,18 +55,25 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,8 +86,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -83,12 +98,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.data.model.ActiveEngine
 import com.example.data.model.PlaybackState
 import com.example.data.model.RepeatMode
+import com.example.data.model.SleepTimerOption
 import com.example.data.model.Track
+import com.example.player.NaadaPlaybackController
 import com.example.ui.components.NaadaArtwork
+import com.example.ui.components.SleepTimerDialog
 import com.example.ui.components.WaveformScrubber
+import com.example.ui.components.formatDuration
 import com.example.ui.theme.LocalSongPalette
 import com.example.ui.theme.MehfilCanvasDark
 import com.example.ui.theme.MehfilHairlineBorder
@@ -98,10 +118,12 @@ import com.example.ui.theme.MehfilTextMuted
 import com.example.ui.theme.MehfilTextPrimary
 import com.example.ui.theme.MehfilTextSecondary
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingSheet(
     playbackState: PlaybackState,
     isLiked: Boolean,
+    isPinnedOffline: Boolean = false,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -112,8 +134,13 @@ fun NowPlayingSheet(
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit = {},
+    onToggleOffline: (Track) -> Unit = {},
     onSelectQueueTrack: (Track) -> Unit,
     onRemoveFromQueue: (String) -> Unit,
+    onMoveQueueItem: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
+    onSetSleepTimer: (SleepTimerOption) -> Unit = {},
+    onOpenEqualizer: () -> Unit = {},
+    onTryAlternateSource: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler { onDismiss() }
@@ -125,6 +152,7 @@ fun NowPlayingSheet(
     var menuExpanded by remember { mutableStateOf(false) }
     var queueExpanded by remember { mutableStateOf(false) }
     var lyricsExpanded by remember { mutableStateOf(false) }
+    var showSleepTimerDialog by remember { mutableStateOf(false) }
 
     fun shareCurrentTrack() {
         val shareText = "Listening to ${track.title} by ${track.artist} on Naada"
@@ -202,19 +230,60 @@ fun NowPlayingSheet(
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MehfilTextPrimary
                     )
-                    Text(
-                        text = if (playbackState.activeEngine == ActiveEngine.EXOPLAYER) {
+                    val sourceBadgeText = when {
+                        playbackState.activeEngine != ActiveEngine.EXOPLAYER -> "Naada Audio"
+                        playbackState.activeStreamSource == NaadaPlaybackController.SOURCE_NATIVE_SAAVN ->
                             "Native Audio • ExoPlayer"
-                        } else {
-                            "Naada Audio"
-                        },
+                        playbackState.activeStreamSource == NaadaPlaybackController.SOURCE_ON_DEVICE_NEWPIPE ->
+                            "Direct Audio • ExoPlayer"
+                        playbackState.activeStreamSource == NaadaPlaybackController.SOURCE_OFFLINE_CACHE ->
+                            "Offline Audio • ExoPlayer"
+                        else -> "Direct Audio • ExoPlayer"
+                    }
+                    Text(
+                        text = sourceBadgeText,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (playbackState.activeEngine == ActiveEngine.EXOPLAYER) {
                             palette.accentSecondary
                         } else {
                             MehfilTextSecondary
-                        }
+                        },
+                        modifier = Modifier.testTag("now_playing_source_badge")
                     )
+                    if (playbackState.sleepTimerOption != SleepTimerOption.OFF) {
+                        val timerLabel = if (playbackState.sleepTimerOption == SleepTimerOption.END_OF_TRACK) {
+                            "Sleep • End of track"
+                        } else {
+                            "Sleep • ${formatDuration(playbackState.sleepTimerRemainingMs)}"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent.copy(alpha = 0.16f))
+                                .border(0.5.dp, palette.accent.copy(alpha = 0.45f), CircleShape)
+                                .clickable { showSleepTimerDialog = true }
+                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                                .testTag("now_playing_sleep_badge"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bedtime,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = timerLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = palette.accent
+                            )
+                        }
+                    }
                 }
 
                 Box {
@@ -255,6 +324,65 @@ fun NowPlayingSheet(
                             onClick = {
                                 menuExpanded = false
                                 onAddToQueue(track)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isPinnedOffline) "Remove offline copy" else "Save for offline",
+                                    color = MehfilTextPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.OfflinePin,
+                                    contentDescription = null,
+                                    tint = if (isPinnedOffline) palette.accentSecondary else MehfilTextPrimary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleOffline(track)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                val suffix = if (playbackState.sleepTimerOption != SleepTimerOption.OFF) " (On)" else ""
+                                Text("Sleep Timer$suffix", color = MehfilTextPrimary)
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Bedtime,
+                                    contentDescription = null,
+                                    tint = if (playbackState.sleepTimerOption != SleepTimerOption.OFF) {
+                                        palette.accent
+                                    } else MehfilTextPrimary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                showSleepTimerDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Try Alternate Audio Source", color = MehfilTextPrimary) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.SwapHoriz, contentDescription = null, tint = palette.accentSecondary)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onTryAlternateSource()
+                            },
+                            modifier = Modifier.testTag("now_playing_alternate_source_item")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Equalizer", color = MehfilTextPrimary) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Equalizer, contentDescription = null, tint = MehfilTextPrimary)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenEqualizer()
                             }
                         )
                         DropdownMenuItem(
@@ -517,53 +645,165 @@ fun NowPlayingSheet(
                     }
 
                     AnimatedVisibility(visible = queueExpanded) {
+                        val density = LocalDensity.current
+                        val rowStepPx = remember(density) { with(density) { 62.dp.toPx() } }
+                        var draggingTrackId by remember { mutableStateOf<String?>(null) }
+                        var dragDeltaY by remember { mutableFloatStateOf(0f) }
+
                         Column(
                             modifier = Modifier.padding(top = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            playbackState.queue.forEach { qTrack ->
-                                val isCurrent = qTrack.id == track.id
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isCurrent) palette.surfaceTint.copy(alpha = 0.7f) else Color.Transparent)
-                                        .clickable { onSelectQueueTrack(qTrack) }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    NaadaArtwork(
-                                        url = qTrack.artworkUrl,
-                                        contentDescription = qTrack.title,
-                                        modifier = Modifier.size(42.dp),
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = qTrack.title,
-                                            color = if (isCurrent) palette.accent else MehfilTextPrimary,
-                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = qTrack.artist,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MehfilTextSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (!isCurrent) {
-                                        IconButton(onClick = { onRemoveFromQueue(qTrack.id) }) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Remove from queue",
-                                                tint = MehfilTextMuted,
-                                                modifier = Modifier.size(18.dp)
+                            if (playbackState.queue.size > 1) {
+                                Text(
+                                    text = "Drag handle to reorder • Swipe to remove",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MehfilTextMuted,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
+                            playbackState.queue.forEachIndexed { idx, qTrack ->
+                                key(qTrack.id) {
+                                    val isCurrent = qTrack.id == track.id
+                                    val isDragging = draggingTrackId == qTrack.id
+
+                                    val rowContent: @Composable () -> Unit = {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .zIndex(if (isDragging) 1f else 0f)
+                                                .graphicsLayer {
+                                                    translationY = if (isDragging) dragDeltaY else 0f
+                                                    scaleX = if (isDragging) 1.02f else 1f
+                                                    scaleY = if (isDragging) 1.02f else 1f
+                                                    shadowElevation = if (isDragging) 10f else 0f
+                                                }
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(
+                                                    when {
+                                                        isDragging -> palette.surfaceTint
+                                                        isCurrent -> palette.surfaceTint.copy(alpha = 0.7f)
+                                                        else -> Color.Transparent
+                                                    }
+                                                )
+                                                .clickable { onSelectQueueTrack(qTrack) }
+                                                .padding(start = 4.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
+                                                .testTag("queue_item_${qTrack.id}"),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .pointerInput(qTrack.id, playbackState.queue.size) {
+                                                        detectDragGestures(
+                                                            onDragStart = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                draggingTrackId = qTrack.id
+                                                                dragDeltaY = 0f
+                                                            },
+                                                            onDragEnd = {
+                                                                draggingTrackId = null
+                                                                dragDeltaY = 0f
+                                                            },
+                                                            onDragCancel = {
+                                                                draggingTrackId = null
+                                                                dragDeltaY = 0f
+                                                            },
+                                                            onDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                dragDeltaY += dragAmount.y
+                                                                val curIdx = playbackState.queue.indexOfFirst { it.id == qTrack.id }
+                                                                if (curIdx >= 0) {
+                                                                    if (dragDeltaY > rowStepPx && curIdx < playbackState.queue.lastIndex) {
+                                                                        onMoveQueueItem(curIdx, curIdx + 1)
+                                                                        dragDeltaY -= rowStepPx
+                                                                    } else if (dragDeltaY < -rowStepPx && curIdx > 0) {
+                                                                        onMoveQueueItem(curIdx, curIdx - 1)
+                                                                        dragDeltaY += rowStepPx
+                                                                    }
+                                                                }
+                                                            }
+                                                        )
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DragHandle,
+                                                    contentDescription = "Reorder ${qTrack.title}",
+                                                    tint = if (isDragging) palette.accent else MehfilTextMuted,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                            NaadaArtwork(
+                                                url = qTrack.artworkUrl,
+                                                contentDescription = qTrack.title,
+                                                modifier = Modifier.size(42.dp),
+                                                shape = RoundedCornerShape(10.dp)
                                             )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = qTrack.title,
+                                                    color = if (isCurrent) palette.accent else MehfilTextPrimary,
+                                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = qTrack.artist,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MehfilTextSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (!isCurrent) {
+                                                IconButton(
+                                                    onClick = { onRemoveFromQueue(qTrack.id) },
+                                                    modifier = Modifier.testTag("queue_remove_${qTrack.id}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "Remove from queue",
+                                                        tint = MehfilTextMuted,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
                                         }
+                                    }
+
+                                    if (isCurrent) {
+                                        rowContent()
+                                    } else {
+                                        val dismissState = rememberSwipeToDismissBoxState(
+                                            confirmValueChange = { value ->
+                                                if (value == SwipeToDismissBoxValue.EndToStart || value == SwipeToDismissBoxValue.StartToEnd) {
+                                                    onRemoveFromQueue(qTrack.id)
+                                                    true
+                                                } else false
+                                            }
+                                        )
+                                        SwipeToDismissBox(
+                                            state = dismissState,
+                                            backgroundContent = {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(MehfilLikeActive.copy(alpha = 0.28f))
+                                                        .padding(horizontal = 16.dp),
+                                                    contentAlignment = Alignment.CenterEnd
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = null,
+                                                        tint = MehfilLikeActive
+                                                    )
+                                                }
+                                            },
+                                            content = { rowContent() }
+                                        )
                                     }
                                 }
                             }
@@ -748,5 +988,13 @@ fun NowPlayingSheet(
 
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+
+    if (showSleepTimerDialog) {
+        SleepTimerDialog(
+            selectedOption = playbackState.sleepTimerOption,
+            onSelect = onSetSleepTimer,
+            onDismiss = { showSleepTimerDialog = false }
+        )
     }
 }

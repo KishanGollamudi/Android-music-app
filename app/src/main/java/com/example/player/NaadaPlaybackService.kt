@@ -5,19 +5,23 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.example.MainActivity
 import com.example.R
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 
 @OptIn(UnstableApi::class)
 class NaadaPlaybackService : MediaSessionService() {
@@ -28,11 +32,8 @@ class NaadaPlaybackService : MediaSessionService() {
         super.onCreate()
         ensureNotificationChannel()
 
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("Naada-Android/1.0")
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(15_000)
+        // Wrap ExoPlayer's data source with Media3 SimpleCache + CacheDataSource for offline playback.
+        val cacheDataSourceFactory = AudioCacheManager.getInstance(this).buildCacheDataSourceFactory()
 
         // Fast startup buffering tuned for responsive track switching + steady background playback.
         val loadControl = DefaultLoadControl.Builder()
@@ -50,7 +51,7 @@ class NaadaPlaybackService : MediaSessionService() {
             .build()
 
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSourceFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
@@ -67,8 +68,37 @@ class NaadaPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val callback = object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo
+            ): MediaSession.ConnectionResult {
+                val base = super.onConnect(session, controller)
+                val commands = base.availableSessionCommands.buildUpon()
+                    .add(SessionCommand(CMD_GET_AUDIO_SESSION_ID, Bundle.EMPTY))
+                    .build()
+                return MediaSession.ConnectionResult.accept(commands, base.availablePlayerCommands)
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle
+            ): ListenableFuture<SessionResult> {
+                if (customCommand.customAction == CMD_GET_AUDIO_SESSION_ID) {
+                    val extras = Bundle().apply {
+                        putInt(EXTRA_AUDIO_SESSION_ID, player.audioSessionId)
+                    }
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, extras))
+                }
+                return super.onCustomCommand(session, controller, customCommand, args)
+            }
+        }
+
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
+            .setCallback(callback)
             .build()
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
@@ -114,5 +144,7 @@ class NaadaPlaybackService : MediaSessionService() {
 
     companion object {
         const val CHANNEL_ID = "naada_playback"
+        const val CMD_GET_AUDIO_SESSION_ID = "com.example.naada.GET_AUDIO_SESSION_ID"
+        const val EXTRA_AUDIO_SESSION_ID = "audio_session_id"
     }
 }

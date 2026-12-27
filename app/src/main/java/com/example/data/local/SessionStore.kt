@@ -6,8 +6,13 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.ListeningStats
+import com.example.data.model.LocalProfile
 import com.example.data.model.RepeatMode
 import com.example.data.model.UserSession
 import com.example.ui.theme.AccentPreset
@@ -21,6 +26,7 @@ class SessionStore(private val context: Context) {
 
     companion object {
         const val DEFAULT_BASE_URL = "https://mehfil-fm.onrender.com"
+        const val DEFAULT_AUDIO_CACHE_CAP_MB = 512
 
         private val KEY_COOKIE = stringPreferencesKey("auth_cookie")
         private val KEY_USERNAME = stringPreferencesKey("auth_username")
@@ -31,6 +37,19 @@ class SessionStore(private val context: Context) {
         private val KEY_SHUFFLE = booleanPreferencesKey("player_shuffle")
         private val KEY_REPEAT = stringPreferencesKey("player_repeat")
         private val KEY_HOME_CACHE_JSON = stringPreferencesKey("cached_home_shelves_json")
+
+        // Local profile & onboarding (no forced cloud login)
+        private val KEY_PROFILE_NAME = stringPreferencesKey("local_profile_name")
+        private val KEY_PROFILE_GENRES = stringPreferencesKey("local_profile_genres")
+        private val KEY_PROFILE_ONBOARDED = booleanPreferencesKey("local_profile_onboarded")
+
+        // Listening stats
+        private val KEY_STATS_TRACKS_PLAYED = intPreferencesKey("stats_tracks_played")
+        private val KEY_STATS_LISTENING_MS = longPreferencesKey("stats_listening_ms")
+
+        // Offline audio cache preferences & pinned track IDs
+        private val KEY_AUDIO_CACHE_CAP_MB = intPreferencesKey("audio_cache_cap_mb")
+        private val KEY_PINNED_TRACK_IDS = stringSetPreferencesKey("pinned_offline_track_ids")
     }
 
     val sessionFlow: Flow<UserSession> = context.naadaDataStore.data.map { prefs ->
@@ -40,6 +59,30 @@ class SessionStore(private val context: Context) {
             displayName = prefs[KEY_DISPLAY_NAME].orEmpty(),
             cookieHeader = prefs[KEY_COOKIE].orEmpty()
         )
+    }
+
+    val localProfileFlow: Flow<LocalProfile> = context.naadaDataStore.data.map { prefs ->
+        val rawGenres = prefs[KEY_PROFILE_GENRES].orEmpty()
+        LocalProfile(
+            displayName = prefs[KEY_PROFILE_NAME].orEmpty(),
+            favoriteGenres = rawGenres.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+            onboarded = prefs[KEY_PROFILE_ONBOARDED] ?: false
+        )
+    }
+
+    val rawStatsFlow: Flow<ListeningStats> = context.naadaDataStore.data.map { prefs ->
+        ListeningStats(
+            tracksPlayed = prefs[KEY_STATS_TRACKS_PLAYED] ?: 0,
+            totalListeningMs = prefs[KEY_STATS_LISTENING_MS] ?: 0L
+        )
+    }
+
+    val audioCacheCapMbFlow: Flow<Int> = context.naadaDataStore.data.map { prefs ->
+        (prefs[KEY_AUDIO_CACHE_CAP_MB] ?: DEFAULT_AUDIO_CACHE_CAP_MB).coerceIn(128, 2048)
+    }
+
+    val pinnedTrackIdsFlow: Flow<Set<String>> = context.naadaDataStore.data.map { prefs ->
+        prefs[KEY_PINNED_TRACK_IDS] ?: emptySet()
     }
 
     val themeFlow: Flow<AccentPreset> = context.naadaDataStore.data.map { prefs ->
@@ -84,6 +127,61 @@ class SessionStore(private val context: Context) {
             prefs[KEY_USERNAME] = ""
             prefs[KEY_DISPLAY_NAME] = ""
             prefs[KEY_COOKIE] = ""
+        }
+    }
+
+    suspend fun saveLocalProfile(displayName: String, favoriteGenres: List<String>, onboarded: Boolean = true) {
+        context.naadaDataStore.edit { prefs ->
+            prefs[KEY_PROFILE_NAME] = displayName.trim()
+            prefs[KEY_PROFILE_GENRES] = favoriteGenres.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(",")
+            prefs[KEY_PROFILE_ONBOARDED] = onboarded
+        }
+    }
+
+    suspend fun getLocalProfile(): LocalProfile = localProfileFlow.first()
+
+    suspend fun incrementTrackPlayed(durationMs: Long = 0L) {
+        context.naadaDataStore.edit { prefs ->
+            prefs[KEY_STATS_TRACKS_PLAYED] = (prefs[KEY_STATS_TRACKS_PLAYED] ?: 0) + 1
+            if (durationMs > 0L) {
+                prefs[KEY_STATS_LISTENING_MS] = (prefs[KEY_STATS_LISTENING_MS] ?: 0L) + durationMs
+            }
+        }
+    }
+
+    suspend fun addListeningDuration(deltaMs: Long) {
+        if (deltaMs <= 0L) return
+        context.naadaDataStore.edit { prefs ->
+            prefs[KEY_STATS_LISTENING_MS] = (prefs[KEY_STATS_LISTENING_MS] ?: 0L) + deltaMs
+        }
+    }
+
+    suspend fun restoreStats(tracksPlayed: Int, totalListeningMs: Long) {
+        context.naadaDataStore.edit { prefs ->
+            prefs[KEY_STATS_TRACKS_PLAYED] = tracksPlayed.coerceAtLeast(0)
+            prefs[KEY_STATS_LISTENING_MS] = totalListeningMs.coerceAtLeast(0L)
+        }
+    }
+
+    suspend fun getAudioCacheCapMb(): Int = audioCacheCapMbFlow.first()
+
+    suspend fun saveAudioCacheCapMb(capMb: Int) {
+        context.naadaDataStore.edit { prefs ->
+            prefs[KEY_AUDIO_CACHE_CAP_MB] = capMb.coerceIn(128, 2048)
+        }
+    }
+
+    suspend fun setTrackPinned(trackId: String, pinned: Boolean) {
+        context.naadaDataStore.edit { prefs ->
+            val current = prefs[KEY_PINNED_TRACK_IDS]?.toMutableSet() ?: mutableSetOf()
+            if (pinned) current.add(trackId) else current.remove(trackId)
+            prefs[KEY_PINNED_TRACK_IDS] = current
+        }
+    }
+
+    suspend fun clearPinnedTracks() {
+        context.naadaDataStore.edit { prefs ->
+            prefs[KEY_PINNED_TRACK_IDS] = emptySet()
         }
     }
 

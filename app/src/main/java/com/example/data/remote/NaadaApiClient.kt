@@ -304,10 +304,20 @@ class NaadaApiClient(
     suspend fun fetchPlaylist(id: String): Result<DetailCollection> =
         fetchDetail("playlist", id, MediaItemType.PLAYLIST)
 
-    suspend fun fetchArtist(id: String): Result<DetailCollection> =
-        fetchDetail("artist", id, MediaItemType.ARTIST)
+    suspend fun fetchArtist(
+        id: String,
+        fallbackName: String = "",
+        fallbackArtworkUrl: String = ""
+    ): Result<DetailCollection> =
+        fetchDetail("artist", id, MediaItemType.ARTIST, fallbackName, fallbackArtworkUrl)
 
-    private suspend fun fetchDetail(path: String, id: String, type: MediaItemType): Result<DetailCollection> =
+    private suspend fun fetchDetail(
+        path: String,
+        id: String,
+        type: MediaItemType,
+        fallbackTitle: String = "",
+        fallbackArtworkUrl: String = ""
+    ): Result<DetailCollection> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val request = Request.Builder()
@@ -323,7 +333,14 @@ class NaadaApiClient(
                     if (!response.isSuccessful) {
                         throw NaadaApiException("Could not load $path (${response.code})", response.code)
                     }
-                    NaadaJsonParser.parseDetailCollection(body, id, type, baseUrl)
+                    NaadaJsonParser.parseDetailCollection(
+                        body = body,
+                        fallbackId = id,
+                        type = type,
+                        baseUrl = baseUrl,
+                        fallbackTitle = fallbackTitle,
+                        fallbackArtworkUrl = fallbackArtworkUrl
+                    )
                 }
             }
         }
@@ -375,7 +392,17 @@ class NaadaApiClient(
                         location.startsWith("/") -> "$baseUrl$location"
                         else -> "$baseUrl/$location"
                     }
-                    return@use StreamResolution.DirectAudio(resolved)
+                    val headerTitle = response.header("X-Track-Title")?.trim()?.takeIf { it.isNotBlank() }
+                    val headerArtist = response.header("X-Track-Artist")?.trim()?.takeIf { it.isNotBlank() }
+                    val headerDurMs = response.header("X-Track-Duration")?.toLongOrNull()?.let {
+                        if (it > 36_000L) it else it * 1000L
+                    }
+                    return@use StreamResolution.DirectAudio(
+                        url = resolved,
+                        matchedTitle = headerTitle,
+                        matchedArtist = headerArtist,
+                        matchedDurationMs = headerDurMs
+                    )
                 }
                 val body = response.body?.string().orEmpty()
                 if (code == 200) {
@@ -388,7 +415,26 @@ class NaadaApiClient(
                         }
                         val directUrl = json.optString("url").ifBlank { json.optString("streamUrl") }.trim()
                         if (directUrl.startsWith("http://") || directUrl.startsWith("https://")) {
-                            return@use StreamResolution.DirectAudio(directUrl)
+                            val mTitle = json.optString("title").ifBlank { json.optString("name") }
+                                .takeIf { it.isNotBlank() }
+                            val mArtist = json.optString("artist")
+                                .ifBlank { json.optString("primaryArtists") }
+                                .ifBlank { json.optString("subtitle") }
+                                .takeIf { it.isNotBlank() }
+                            val rawDurMs = json.optDouble("durationMs", -1.0)
+                            val rawDur = json.optDouble("duration", -1.0)
+                            val mDurMs = when {
+                                rawDurMs > 0 -> rawDurMs.toLong()
+                                rawDur > 36_000 -> rawDur.toLong()
+                                rawDur > 0 -> (rawDur * 1000.0).toLong()
+                                else -> null
+                            }
+                            return@use StreamResolution.DirectAudio(
+                                url = directUrl,
+                                matchedTitle = mTitle,
+                                matchedArtist = mArtist,
+                                matchedDurationMs = mDurMs
+                            )
                         }
                     }
                     throw NaadaApiException("Unexpected stream response payload", code)

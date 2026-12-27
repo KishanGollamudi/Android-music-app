@@ -1,8 +1,12 @@
 package com.example
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.media.audiofx.AudioEffect
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -39,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,20 +55,26 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.NavTab
 import com.example.data.model.PlaybackUiEvent
+import com.example.data.model.UpdateCheckState
 import com.example.ui.NaadaViewModel
 import com.example.ui.components.AddToPlaylistBottomSheet
 import com.example.ui.components.FloatingBottomNavBar
 import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.UpdateReleaseDialog
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.NaadaSplashScreen
 import com.example.ui.screens.NowPlayingSheet
+import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsSheet
 import com.example.ui.theme.MehfilCanvasDark
 import com.example.ui.theme.MehfilTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -91,14 +102,24 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun NaadaAppRoot(viewModel: NaadaViewModel) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     val showSplash by viewModel.showSplash.collectAsStateWithLifecycle()
+    val showOnboarding by viewModel.showOnboarding.collectAsStateWithLifecycle()
     val isWakingServer by viewModel.isWakingServer.collectAsStateWithLifecycle()
     val showLogin by viewModel.showLogin.collectAsStateWithLifecycle()
     val loginLoading by viewModel.loginLoading.collectAsStateWithLifecycle()
     val loginError by viewModel.loginError.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
+    val localProfile by viewModel.localProfile.collectAsStateWithLifecycle()
+    val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
+    val audioCacheCapMb by viewModel.audioCacheCapMb.collectAsStateWithLifecycle()
+    val audioCacheSizeMb by viewModel.audioCacheSizeMb.collectAsStateWithLifecycle()
+    val pinnedTrackIds by viewModel.pinnedTrackIds.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val updateBannerDismissed by viewModel.updateBannerDismissed.collectAsStateWithLifecycle()
+    val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
     val activeTheme by viewModel.activeTheme.collectAsStateWithLifecycle()
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val homeShelves by viewModel.homeShelves.collectAsStateWithLifecycle()
@@ -122,6 +143,77 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val showNowPlaying by viewModel.showNowPlaying.collectAsStateWithLifecycle()
     val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val json = viewModel.exportBackupJson()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        } ?: throw IllegalStateException("Unable to open output file")
+                    }
+                }.onSuccess {
+                    viewModel.showToast("Backup exported")
+                }.onFailure { err ->
+                    viewModel.showToast(err.message ?: "Export failed")
+                }
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                            it.readText()
+                        } ?: throw IllegalStateException("Unable to read backup file")
+                    }
+                }.onSuccess { rawJson ->
+                    viewModel.importBackupJson(rawJson)
+                }.onFailure { err ->
+                    viewModel.showToast(err.message ?: "Import failed")
+                }
+            }
+        }
+    }
+
+    fun openUrlInBrowser(url: String) {
+        if (!url.startsWith("https://")) {
+            viewModel.showToast("Invalid update link")
+            return
+        }
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            context.startActivity(intent)
+        }.onFailure {
+            viewModel.showToast("Could not open browser")
+        }
+    }
+
+    fun openSystemEqualizer() {
+        viewModel.playbackController.requestAudioSessionId { sessionId ->
+            val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
+                putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+            }
+            try {
+                context.startActivity(intent)
+            } catch (_: ActivityNotFoundException) {
+                viewModel.showToast("No system equalizer found on this device")
+            } catch (_: Exception) {
+                viewModel.showToast("Could not open equalizer")
+            }
+        }
+    }
 
     // Request POST_NOTIFICATIONS gracefully on Android 13+ for MediaSession lock-screen controls.
     val notifLauncher = rememberLauncherForActivityResult(
@@ -162,6 +254,9 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
 
     val hasMiniPlayer = playbackState.currentTrack != null
     val hasDetailOverlay = detailCollection != null || detailLoading || !detailError.isNullOrBlank()
+    val availableUpdate = (updateState as? UpdateCheckState.Available)?.release
+    val visibleBannerUpdate = availableUpdate?.takeIf { !updateBannerDismissed }
+    val greetingName = localProfile.displayName.ifBlank { session.displayName }
 
     Box(
         modifier = Modifier
@@ -177,7 +272,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                 )
             },
             bottomBar = {
-                if (!showLogin && !showSplash) {
+                if (!showLogin && !showOnboarding && !showSplash) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -237,7 +332,10 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                         onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
                         onToggleLike = { viewModel.toggleLike(it) },
                         onAddToQueue = { viewModel.playbackController.addToQueue(it) },
-                        onAddToPlaylist = { viewModel.openAddToPlaylist(it) }
+                        onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
+                        onPlayNext = { viewModel.playbackController.playNext(it) },
+                        pinnedTrackIds = pinnedTrackIds,
+                        onToggleOffline = { viewModel.toggleOfflinePin(it) }
                     )
                 } else {
                     AnimatedContent(
@@ -247,14 +345,14 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                     ) { tab ->
                         val bottomPad = PaddingValues(bottom = innerPadding.calculateBottomPadding())
                         when (tab) {
-                            NavTab.HOME -> HomeScreen(
+                            NavTab.HOME, NavTab.SETTINGS -> HomeScreen(
                                 shelves = homeShelves,
                                 recentTracks = recentTracks,
                                 playbackState = playbackState,
                                 isLoading = homeLoading,
                                 isSyncing = isSyncingHome,
                                 showStarterFallback = showStarterFallback,
-                                displayName = session.displayName,
+                                displayName = greetingName,
                                 bottomPadding = bottomPad,
                                 onRefresh = { viewModel.loadHome(forceRefresh = true) },
                                 onOpenSearch = { viewModel.selectTab(NavTab.SEARCH) },
@@ -264,7 +362,15 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
                                 onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
                                 onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
-                                onAddToQueue = { viewModel.playbackController.addToQueue(it) }
+                                onAddToQueue = { viewModel.playbackController.addToQueue(it) },
+                                onPlayNext = { viewModel.playbackController.playNext(it) },
+                                pinnedTrackIds = pinnedTrackIds,
+                                onToggleOffline = { viewModel.toggleOfflinePin(it) },
+                                availableUpdate = visibleBannerUpdate,
+                                onOpenUpdateDetails = {
+                                    visibleBannerUpdate?.let { viewModel.openUpdateDialog(it) }
+                                },
+                                onDismissUpdateBanner = { viewModel.dismissUpdateBanner() }
                             )
                             NavTab.SEARCH -> SearchScreen(
                                 query = searchQuery,
@@ -282,6 +388,9 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 onToggleLike = { viewModel.toggleLike(it) },
                                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
                                 onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
+                                onPlayNext = { viewModel.playbackController.playNext(it) },
+                                pinnedTrackIds = pinnedTrackIds,
+                                onToggleOffline = { viewModel.toggleOfflinePin(it) },
                                 onCardClick = { viewModel.openCard(it) },
                                 nativeOnly = nativeOnlyFilter,
                                 onToggleNativeOnly = { viewModel.toggleNativeOnlyFilter() },
@@ -298,30 +407,14 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 onToggleLike = { viewModel.toggleLike(it) },
                                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
                                 onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
+                                onPlayNext = { viewModel.playbackController.playNext(it) },
+                                pinnedTrackIds = pinnedTrackIds,
+                                onToggleOffline = { viewModel.toggleOfflinePin(it) },
                                 onCreatePlaylist = { name, desc -> viewModel.createPlaylist(name, desc) },
                                 onRenamePlaylist = { id, name, desc -> viewModel.renamePlaylist(id, name, desc) },
                                 onDeletePlaylist = { id -> viewModel.deletePlaylist(id) },
                                 onRemoveFromPlaylist = { plId, trId -> viewModel.removeTrackFromPlaylist(plId, trId) },
                                 onSearchTag = { tag -> viewModel.searchByTag(tag) }
-                            )
-                            NavTab.SETTINGS -> HomeScreen(
-                                shelves = homeShelves,
-                                recentTracks = recentTracks,
-                                playbackState = playbackState,
-                                isLoading = homeLoading,
-                                isSyncing = isSyncingHome,
-                                showStarterFallback = showStarterFallback,
-                                displayName = session.displayName,
-                                bottomPadding = bottomPad,
-                                onRefresh = { viewModel.loadHome(forceRefresh = true) },
-                                onOpenSearch = { viewModel.selectTab(NavTab.SEARCH) },
-                                onOpenSettings = { viewModel.setSettingsVisible(true) },
-                                onSearchTag = { tag -> viewModel.searchByTag(tag) },
-                                onCardClick = { viewModel.openCard(it) },
-                                onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
-                                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
-                                onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
-                                onAddToQueue = { viewModel.playbackController.addToQueue(it) }
                             )
                         }
                     }
@@ -337,9 +430,20 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
         ) {
             SettingsSheet(
                 session = session,
+                profile = localProfile,
+                stats = listeningStats,
                 activeTheme = activeTheme,
+                audioCacheSizeMb = audioCacheSizeMb,
+                audioCacheCapMb = audioCacheCapMb,
+                updateState = updateState,
+                onUpdateProfile = { name, genres -> viewModel.updateLocalProfile(name, genres) },
+                onExportBackup = { exportBackupLauncher.launch("naada_backup.json") },
+                onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/*")) },
+                onSelectCacheCapMb = { viewModel.setAudioCacheCapMb(it) },
                 onSelectTheme = { viewModel.setTheme(it) },
                 onClearCache = { viewModel.clearLocalCache() },
+                onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                onOpenUpdateRelease = { release -> viewModel.openUpdateDialog(release) },
                 onSignOut = { viewModel.signOutOrOpenLogin() },
                 onBack = { viewModel.setSettingsVisible(false) }
             )
@@ -355,6 +459,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
             NowPlayingSheet(
                 playbackState = playbackState,
                 isLiked = currentTrack != null && currentTrack.id in likedIds,
+                isPinnedOffline = currentTrack != null && currentTrack.id in pinnedTrackIds,
                 onDismiss = { viewModel.setNowPlayingVisible(false) },
                 onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
                 onSkipNext = { viewModel.playbackController.skipNext() },
@@ -365,8 +470,13 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                 onToggleLike = { viewModel.toggleLike(it) },
                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
                 onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
+                onToggleOffline = { viewModel.toggleOfflinePin(it) },
                 onSelectQueueTrack = { viewModel.playTrack(it, playbackState.queue) },
-                onRemoveFromQueue = { viewModel.playbackController.removeFromQueue(it) }
+                onRemoveFromQueue = { viewModel.playbackController.removeFromQueue(it) },
+                onMoveQueueItem = { from, to -> viewModel.playbackController.moveQueueItem(from, to) },
+                onSetSleepTimer = { option -> viewModel.playbackController.setSleepTimer(option) },
+                onOpenEqualizer = { openSystemEqualizer() },
+                onTryAlternateSource = { viewModel.playbackController.tryAlternateAudioSource() }
             )
         }
 
@@ -383,7 +493,31 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
             )
         }
 
-        // Login screen
+        // GitHub Releases Update Dialog
+        showUpdateDialog?.let { release ->
+            UpdateReleaseDialog(
+                release = release,
+                onDownload = {
+                    viewModel.dismissUpdateDialog()
+                    openUrlInBrowser(release.downloadUrl)
+                },
+                onDismiss = { viewModel.dismissUpdateDialog() }
+            )
+        }
+
+        // First-launch local onboarding (no forced cloud login)
+        AnimatedVisibility(
+            visible = showOnboarding && !showSplash,
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(220))
+        ) {
+            OnboardingScreen(
+                onComplete = { name, genres -> viewModel.completeOnboarding(name, genres) },
+                onSkip = { viewModel.skipOnboarding() }
+            )
+        }
+
+        // Optional cloud login screen (opened from Settings)
         AnimatedVisibility(
             visible = showLogin && !showSplash,
             enter = fadeIn(tween(240)),

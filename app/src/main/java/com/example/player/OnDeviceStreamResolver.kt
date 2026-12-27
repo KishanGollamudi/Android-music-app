@@ -14,6 +14,7 @@ import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request as NewPipeRequest
 import org.schabi.newpipe.extractor.downloader.Response as NewPipeResponse
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -23,11 +24,15 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
+import kotlin.math.abs
+
 data class ResolvedAudioStream(
     val url: String,
     val bitrateKbps: Int,
     val formatName: String,
-    val videoTitle: String
+    val videoTitle: String,
+    val matchedChannel: String = "",
+    val matchedDurationSec: Long = 0L
 )
 
 /**
@@ -140,6 +145,7 @@ class OnDeviceStreamResolver(
         title: String,
         artist: String,
         videoId: String? = null,
+        targetDurationMs: Long = 0L,
         forceRefresh: Boolean = false
     ): Result<ResolvedAudioStream> = withContext(Dispatchers.IO) {
         val startedAtMs = System.currentTimeMillis()
@@ -151,7 +157,7 @@ class OnDeviceStreamResolver(
             if (cached != null) {
                 Log.d(
                     TAG,
-                    "source=ON_DEVICE_NEWPIPE cache=HIT track='$title' format=${cached.formatName} bitrate=${cached.bitrateKbps}kbps resolveMs=${System.currentTimeMillis() - startedAtMs}"
+                    "source=ON_DEVICE_NEWPIPE cache=HIT matchedTitle='${cached.videoTitle}' matchedChannel='${cached.matchedChannel}' matchedDurationSec=${cached.matchedDurationSec} format=${cached.formatName} bitrate=${cached.bitrateKbps}kbps resolveMs=${System.currentTimeMillis() - startedAtMs}"
                 )
                 return@withContext Result.success(cached)
             }
@@ -175,59 +181,95 @@ class OnDeviceStreamResolver(
                         cacheStream(stream, ytKey, qKey)
                         Log.d(
                             TAG,
-                            "source=ON_DEVICE_NEWPIPE mode=DIRECT_ID track='$title' format=${stream.formatName} bitrate=${stream.bitrateKbps}kbps resolveMs=${System.currentTimeMillis() - startedAtMs}"
+                            "source=ON_DEVICE_NEWPIPE mode=DIRECT_ID matchedTitle='${stream.videoTitle}' matchedChannel='${stream.matchedChannel}' matchedDurationSec=${stream.matchedDurationSec} format=${stream.formatName} bitrate=${stream.bitrateKbps}kbps resolveMs=${System.currentTimeMillis() - startedAtMs}"
                         )
                         return@withContext Result.success(stream)
                     }
                     Log.w(TAG, "No compatible audio stream for videoId=$videoId, falling back to search")
                 } catch (ce: CancellationException) {
                     throw ce
-                } catch (t: Throwable) {
-                    lastError = t
-                    Log.w(TAG, "Direct videoId extraction failed for '$title' ($videoId): ${t.message}")
+                } catch (bot: Throwable) {
+                    if (isBotBlockedError(bot)) {
+                        Log.w(TAG, "source=ON_DEVICE_NEWPIPE BOT_BLOCKED mode=DIRECT_ID track='$title' (${bot.message})")
+                        return@withContext Result.failure(bot)
+                    }
+                    lastError = bot
+                    Log.w(TAG, "Direct videoId extraction failed for '$title' ($videoId): ${bot.message}")
                 }
             }
 
-            // Strategy 2: On-device search fallback "{title} {artist} audio".
-            coroutineContext.ensureActive()
-            val query = listOf(title.trim(), artist.trim(), "audio")
-                .filter { it.isNotBlank() }
-                .joinToString(" ")
+            // Strategy 2: Scored search — prefer "{title} {primaryArtist} official audio", fallback "{title} {primaryArtist} audio".
+            val primaryArtist = StreamMatchValidator.extractPrimaryArtist(artist)
+            val baseParts = listOf(title.trim(), primaryArtist).filter { it.isNotBlank() }
+            val queries = listOf(
+                (baseParts + listOf("official", "audio")).joinToString(" "),
+                (baseParts + listOf("audio")).joinToString(" ")
+            ).distinct()
 
-            val searchExtractor = service.getSearchExtractor(query)
-            searchExtractor.fetchPage()
-            coroutineContext.ensureActive()
-
-            val items = searchExtractor.initialPage.items
-                .filterIsInstance<StreamInfoItem>()
-                .filter { it.url.isNotBlank() }
-                .filter { it.streamType != StreamType.LIVE_STREAM && it.streamType != StreamType.AUDIO_LIVE_STREAM }
-
-            val rankedCandidates = rankSearchItems(title, artist, items).take(3)
-            if (rankedCandidates.isEmpty()) {
-                return@withContext Result.failure(
-                    lastError ?: IOException("No playable search matches for '$query'")
-                )
-            }
-
-            for (candidate in rankedCandidates) {
+            for (query in queries) {
                 coroutineContext.ensureActive()
                 try {
-                    val info = StreamInfo.getInfo(service, candidate.url)
-                    val stream = pickBestAudioStream(info)
-                    if (stream != null) {
-                        cacheStream(stream, ytKey, qKey)
-                        Log.d(
-                            TAG,
-                            "source=ON_DEVICE_NEWPIPE mode=SEARCH track='$title' match='${candidate.name}' format=${stream.formatName} bitrate=${stream.bitrateKbps}kbps resolveMs=${System.currentTimeMillis() - startedAtMs}"
-                        )
-                        return@withContext Result.success(stream)
+                    val searchExtractor = service.getSearchExtractor(query)
+                    searchExtractor.fetchPage()
+                    coroutineContext.ensureActive()
+
+                    val rawItems = searchExtractor.initialPage.items
+                        .filterIsInstance<StreamInfoItem>()
+                        .filter { it.url.isNotBlank() }
+                        .filter { it.streamType != StreamType.LIVE_STREAM && it.streamType != StreamType.AUDIO_LIVE_STREAM }
+                        .take(8)
+
+                    val rankedCandidates = rankSearchItems(
+                        targetTitle = title,
+                        targetArtist = artist,
+                        targetDurationMs = targetDurationMs,
+                        items = rawItems
+                    ).take(4)
+
+                    if (rankedCandidates.isEmpty()) {
+                        Log.d(TAG, "No suitable candidates for query='$query' — trying fallback if available")
+                        continue
+                    }
+
+                    for (candidate in rankedCandidates) {
+                        coroutineContext.ensureActive()
+                        try {
+                            val info = StreamInfo.getInfo(service, candidate.url)
+                            val stream = pickBestAudioStream(info)
+                            if (stream != null) {
+                                cacheStream(stream, ytKey, qKey)
+                                Log.d(
+                                    TAG,
+                                    "source=ON_DEVICE_NEWPIPE mode=SEARCH query='$query' matchedTitle='${stream.videoTitle}' matchedChannel='${stream.matchedChannel}' matchedDurationSec=${stream.matchedDurationSec} format=${stream.formatName} bitrate=${stream.bitrateKbps}kbps resolveMs=${System.currentTimeMillis() - startedAtMs}"
+                                )
+                                return@withContext Result.success(stream)
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            if (isBotBlockedError(t)) {
+                                Log.w(
+                                    TAG,
+                                    "source=ON_DEVICE_NEWPIPE BOT_BLOCKED mode=SEARCH track='$title' candidate='${candidate.name}' resolveMs=${System.currentTimeMillis() - startedAtMs}"
+                                )
+                                return@withContext Result.failure(t)
+                            }
+                            lastError = t
+                            Log.w(TAG, "Candidate extraction failed for '${candidate.name}': ${t.message}")
+                        }
                     }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
+                    if (isBotBlockedError(t)) {
+                        Log.w(
+                            TAG,
+                            "source=ON_DEVICE_NEWPIPE BOT_BLOCKED query='$query' track='$title' resolveMs=${System.currentTimeMillis() - startedAtMs}"
+                        )
+                        return@withContext Result.failure(t)
+                    }
                     lastError = t
-                    Log.w(TAG, "Candidate extraction failed for '${candidate.name}': ${t.message}")
+                    Log.w(TAG, "YouTube search failed for query='$query': ${t.message}")
                 }
             }
 
@@ -235,11 +277,17 @@ class OnDeviceStreamResolver(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            Log.e(
-                TAG,
-                "source=ON_DEVICE_NEWPIPE FAILED track='$title' resolveMs=${System.currentTimeMillis() - startedAtMs} err=${t.message}",
-                t
-            )
+            if (isBotBlockedError(t)) {
+                Log.w(
+                    TAG,
+                    "source=ON_DEVICE_NEWPIPE BOT_BLOCKED track='$title' resolveMs=${System.currentTimeMillis() - startedAtMs} err=${t.message}"
+                )
+            } else {
+                Log.w(
+                    TAG,
+                    "source=ON_DEVICE_NEWPIPE unavailable track='$title' resolveMs=${System.currentTimeMillis() - startedAtMs} err=${t.message}"
+                )
+            }
             Result.failure(t)
         }
     }
@@ -284,7 +332,9 @@ class OnDeviceStreamResolver(
             url = best.content,
             bitrateKbps = effectiveBitrate(best),
             formatName = formatLabel,
-            videoTitle = info.name.orEmpty()
+            videoTitle = info.name.orEmpty(),
+            matchedChannel = info.uploaderName.orEmpty(),
+            matchedDurationSec = info.duration.coerceAtLeast(0L)
         )
     }
 
@@ -312,42 +362,100 @@ class OnDeviceStreamResolver(
     private fun rankSearchItems(
         targetTitle: String,
         targetArtist: String,
+        targetDurationMs: Long,
         items: List<StreamInfoItem>
     ): List<StreamInfoItem> {
-        val titleNorm = normalizeText(targetTitle)
-        val titleTokens = titleNorm.split(' ').filter { it.length >= 2 }.toSet()
-        val artistTokens = normalizeText(targetArtist).split(' ').filter { it.length >= 2 }.toSet()
+        val reqTitleFull = StreamMatchValidator.normalize(targetTitle)
+        val reqTitleCore = StreamMatchValidator.normalizeWithoutParens(targetTitle)
+        val titleTokens = reqTitleCore.split(' ').filter { it.length >= 2 }.toSet()
+        val primaryArtistNorm = StreamMatchValidator.normalize(StreamMatchValidator.extractPrimaryArtist(targetArtist))
+        val artistParts = StreamMatchValidator.extractArtistParts(targetArtist)
+        val targetDurationSec = if (targetDurationMs > 0L) targetDurationMs / 1000L else 0L
 
-        return items.sortedByDescending { item ->
-            val nameNorm = normalizeText(item.name.orEmpty())
-            val uploaderNorm = normalizeText(item.uploaderName.orEmpty())
+        val scored = items.mapNotNull { item ->
+            val rawName = item.name.orEmpty()
+            val rawUploader = item.uploaderName.orEmpty()
+            val nameFull = StreamMatchValidator.normalize(rawName)
+            val nameCore = StreamMatchValidator.normalizeWithoutParens(rawName)
+            val uploaderNorm = StreamMatchValidator.normalize(rawUploader)
+            val combinedLower = "$nameFull $uploaderNorm"
+
+            // Skip obvious non-song junk unless explicitly requested by the track title.
+            val hasHardSkip = StreamMatchValidator.youtubeHardSkipTerms.any { term ->
+                StreamMatchValidator.containsWholePhrase(nameFull, term) &&
+                    !StreamMatchValidator.containsWholePhrase(reqTitleFull, term)
+            }
+            if (hasHardSkip) return@mapNotNull null
+
             var score = 0
 
-            if (titleNorm.isNotEmpty() && nameNorm.contains(titleNorm)) score += 60
-            val nameTokens = nameNorm.split(' ').filter { it.length >= 2 }.toSet()
+            // Title relevance
+            if (reqTitleCore.isNotEmpty() && nameCore.contains(reqTitleCore)) score += 60
+            val nameTokens = nameCore.split(' ').filter { it.length >= 2 }.toSet()
             score += titleTokens.intersect(nameTokens).size * 15
-            score += artistTokens.count { token -> nameNorm.contains(token) || uploaderNorm.contains(token) } * 18
 
-            // Slightly prefer official audio / topic uploads over covers, remixes, or shorts.
-            if (nameNorm.contains("audio") || uploaderNorm.contains("topic")) score += 12
-            if (nameNorm.contains("live") && !titleNorm.contains("live")) score -= 18
-            if (nameNorm.contains("cover") && !titleNorm.contains("cover")) score -= 25
-            if (nameNorm.contains("karaoke") && !titleNorm.contains("karaoke")) score -= 35
-            if (item.duration in 1..45) score -= 40
+            // Artist relevance
+            if (primaryArtistNorm.isNotEmpty()) {
+                if (uploaderNorm.contains(primaryArtistNorm)) score += 35
+                if (nameFull.contains(primaryArtistNorm)) score += 22
+            }
+            score += artistParts.count { part ->
+                nameFull.contains(part) || uploaderNorm.contains(part)
+            } * 12
 
-            score
+            // Heavily prefer YouTube Music "- Topic" or official artist channels
+            val isTopicChannel = rawUploader.trim().endsWith("- Topic", ignoreCase = true) ||
+                uploaderNorm.endsWith(" topic")
+            val isOfficialChannel = item.isUploaderVerified ||
+                uploaderNorm.contains("vevo") ||
+                (primaryArtistNorm.isNotEmpty() && uploaderNorm == primaryArtistNorm) ||
+                uploaderNorm.contains("official")
+            if (isTopicChannel) score += 75
+            else if (isOfficialChannel) score += 45
+
+            // Prefer official audio uploads
+            if (StreamMatchValidator.containsWholePhrase(nameFull, "official audio")) score += 30
+            else if (StreamMatchValidator.containsWholePhrase(nameFull, "audio")) score += 12
+
+            // Penalize undesired variants unless the requested title contains that term
+            for (term in StreamMatchValidator.youtubePenalizedTerms) {
+                if (StreamMatchValidator.containsWholePhrase(combinedLower, term) &&
+                    !StreamMatchValidator.containsWholePhrase(reqTitleFull, term)
+                ) {
+                    score -= when (term) {
+                        "cover", "karaoke", "reaction", "1 hour", "ringtone" -> 80
+                        "slowed", "sped up", "remix", "shorts" -> 60
+                        "live" -> 35
+                        else -> 30
+                    }
+                }
+            }
+
+            // Duration tolerance (±10 seconds strongly preferred)
+            val candSec = item.duration
+            if (candSec in 1..45) {
+                score -= 70
+            } else if (targetDurationSec > 0L && candSec > 0L) {
+                val diff = abs(candSec - targetDurationSec)
+                score += when {
+                    diff <= StreamMatchValidator.MAX_DURATION_DIFF_SEC -> 45
+                    diff <= 20L -> 10
+                    diff <= 45L -> -20
+                    else -> -60
+                }
+            }
+
+            Pair(item, score)
         }
+
+        // Return candidates sorted descending; drop severely negative scores only if a decent match exists.
+        val sorted = scored.sortedByDescending { it.second }
+        val viable = sorted.filter { it.second >= 0 }
+        return (if (viable.isNotEmpty()) viable else sorted).map { it.first }
     }
 
     private fun queryCacheKey(title: String, artist: String): String =
-        "q:${normalizeText(title)}|${normalizeText(artist)}"
-
-    private fun normalizeText(raw: String): String =
-        raw.lowercase()
-            .replace(Regex("\\(.*?\\)|\\[.*?\\]"), " ")
-            .replace(Regex("[^a-z0-9\\s]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        "q:${StreamMatchValidator.normalizeWithoutParens(title)}|${StreamMatchValidator.normalize(artist)}"
 
     companion object {
         private const val TAG = "NaadaPlayback"
@@ -357,5 +465,14 @@ class OnDeviceStreamResolver(
 
         @Volatile
         private var initialized = false
+
+        fun isBotBlockedError(error: Throwable?): Boolean {
+            if (error == null) return false
+            if (error is SignInConfirmNotBotException || error is ReCaptchaException) return true
+            val msg = error.message.orEmpty()
+            return msg.contains("Sign in to confirm that you're not a bot", ignoreCase = true) ||
+                msg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
+                isBotBlockedError(error.cause)
+        }
     }
 }

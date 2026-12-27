@@ -88,6 +88,9 @@ fun LibraryScreen(
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onPlayNext: (Track) -> Unit = {},
+    pinnedTrackIds: Set<String> = emptySet(),
+    onToggleOffline: (Track) -> Unit = {},
     onCreatePlaylist: (name: String, description: String) -> Unit,
     onRenamePlaylist: (playlistId: String, name: String, description: String) -> Unit,
     onDeletePlaylist: (playlistId: String) -> Unit,
@@ -121,6 +124,9 @@ fun LibraryScreen(
             onPlayTrack = onPlayTrack,
             onAddToQueue = onAddToQueue,
             onAddToPlaylist = onAddToPlaylist,
+            onPlayNext = onPlayNext,
+            pinnedTrackIds = pinnedTrackIds,
+            onToggleOffline = onToggleOffline,
             onRename = { renamingPlaylist = openPlaylist },
             onDelete = { deletingPlaylist = openPlaylist },
             onRemoveTrack = { track -> onRemoveFromPlaylist(openPlaylist.id, track.id) },
@@ -395,8 +401,11 @@ fun LibraryScreen(
                                 isCurrent = isCurrent,
                                 isPlaying = isCurrent && playbackState.isPlaying,
                                 onRowClick = { onPlayTrack(track, activeList) },
+                                onPlayNext = { onPlayNext(track) },
                                 onAddToPlaylist = { onAddToPlaylist(track) },
                                 onAddToQueue = { onAddToQueue(track) },
+                                isPinnedOffline = track.id in pinnedTrackIds,
+                                onToggleOffline = { onToggleOffline(track) },
                                 modifier = Modifier.padding(horizontal = 20.dp)
                             )
                         }
@@ -455,6 +464,9 @@ private fun UserPlaylistDetailView(
     onPlayTrack: (Track, List<Track>) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
+    onPlayNext: (Track) -> Unit,
+    pinnedTrackIds: Set<String>,
+    onToggleOffline: (Track) -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onRemoveTrack: (Track) -> Unit,
@@ -647,8 +659,11 @@ private fun UserPlaylistDetailView(
                         isCurrent = isCurrent,
                         isPlaying = isCurrent && playbackState.isPlaying,
                         onRowClick = { onPlayTrack(track, playlist.tracks) },
+                        onPlayNext = { onPlayNext(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
                         onAddToQueue = { onAddToQueue(track) },
+                        isPinnedOffline = track.id in pinnedTrackIds,
+                        onToggleOffline = { onToggleOffline(track) },
                         onRemoveFromPlaylist = { onRemoveTrack(track) },
                         modifier = Modifier.padding(horizontal = 20.dp)
                     )

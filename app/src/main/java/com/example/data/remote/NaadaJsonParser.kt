@@ -81,7 +81,7 @@ object NaadaJsonParser {
                         }
                         if (names.isNotEmpty()) return unescapeHtml(names.joinToString(", "))
                     }
-                    val nestedName = v.optString("artistMap").ifBlank { v.optString("name") }
+                    val nestedName = v.optString("name").ifBlank { v.optString("title") }
                     if (nestedName.isNotBlank()) return unescapeHtml(nestedName)
                 }
                 else -> Unit
@@ -272,31 +272,84 @@ object NaadaJsonParser {
         return SearchResults(tracks = tracks, albums = albums, artists = artists, playlists = playlists)
     }
 
+    private fun String.takeIfValidDisplayName(): String? =
+        trim().takeIf {
+            it.isNotBlank() &&
+                !it.equals("Unknown Artist", ignoreCase = true) &&
+                !it.equals("Unknown", ignoreCase = true) &&
+                !it.equals("Collection", ignoreCase = true)
+        }
+
     fun parseDetailCollection(
         body: String,
         fallbackId: String,
         type: MediaItemType,
-        baseUrl: String = SessionStore.DEFAULT_BASE_URL
+        baseUrl: String = SessionStore.DEFAULT_BASE_URL,
+        fallbackTitle: String = "",
+        fallbackArtworkUrl: String = ""
     ): DetailCollection {
         val root = JSONObject(body)
         val obj = root.optJSONObject("data") ?: root.optJSONObject("album")
             ?: root.optJSONObject("playlist") ?: root.optJSONObject("artist") ?: root
 
-        val title = unescapeHtml(obj.optString("title").ifBlank { obj.optString("name") }.ifBlank { "Collection" })
-        val subtitle = unescapeHtml(
-            obj.optString("subtitle")
-                .ifBlank { obj.optString("description") }
-                .ifBlank { extractArtists(obj) }
-        )
+        val parsedArtistField = if (type == MediaItemType.ARTIST) {
+            listOf(
+                obj.optString("name"),
+                obj.optString("title"),
+                obj.optString("artist"),
+                obj.optString("artistName"),
+                root.optString("name"),
+                root.optString("title"),
+                root.optString("artist")
+            ).map { unescapeHtml(it) }.firstOrNull { it.takeIfValidDisplayName() != null }
+        } else {
+            listOf(
+                obj.optString("title"),
+                obj.optString("name"),
+                root.optString("title"),
+                root.optString("name")
+            ).map { unescapeHtml(it) }.firstOrNull { it.takeIfValidDisplayName() != null }
+        }
+
+        val title = parsedArtistField
+            ?: fallbackTitle.takeIfValidDisplayName()
+            ?: if (type == MediaItemType.ARTIST) "Artist" else "Collection"
+
+        val subtitle = if (type == MediaItemType.ARTIST) {
+            unescapeHtml(obj.optString("subtitle").ifBlank { obj.optString("description") })
+                .takeIf { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
+                ?: "Artist"
+        } else {
+            unescapeHtml(
+                obj.optString("subtitle")
+                    .ifBlank { obj.optString("description") }
+                    .ifBlank { extractArtists(obj) }
+            )
+        }
+
         val artwork = extractImage(obj, baseUrl)
-        val tracksArr = obj.optJSONArray("tracks")
-            ?: obj.optJSONArray("songs")
-            ?: obj.optJSONArray("topTracks")
-            ?: obj.optJSONArray("topSongs")
-            ?: obj.optJSONArray("list")
-            ?: root.optJSONArray("tracks")
-            ?: root.optJSONArray("songs")
-            ?: JSONArray()
+            .ifBlank { extractImage(root, baseUrl) }
+            .ifBlank { normalizeImageUrl(fallbackArtworkUrl, baseUrl) }
+
+        fun pickTracksArray(container: JSONObject?): JSONArray? {
+            if (container == null) return null
+            val keys = listOf("songs", "topSongs", "tracks", "topTracks", "items", "list")
+            for (key in keys) {
+                when (val raw = container.opt(key)) {
+                    is JSONArray -> if (raw.length() > 0) return raw
+                    is JSONObject -> {
+                        val nested = raw.optJSONArray("results")
+                            ?: raw.optJSONArray("items")
+                            ?: raw.optJSONArray("songs")
+                            ?: raw.optJSONArray("tracks")
+                        if (nested != null && nested.length() > 0) return nested
+                    }
+                }
+            }
+            return null
+        }
+
+        val tracksArr = pickTracksArray(obj) ?: pickTracksArray(root) ?: JSONArray()
         val tracks = (0 until tracksArr.length()).mapNotNull { i ->
             tracksArr.optJSONObject(i)?.let { parseTrack(it, baseUrl) }
         }

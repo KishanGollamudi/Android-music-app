@@ -3,25 +3,32 @@ package com.example.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.NaadaApplication
 import com.example.data.model.AddToPlaylistResult
 import com.example.data.model.DetailCollection
 import com.example.data.model.HomeShelf
+import com.example.data.model.ListeningStats
+import com.example.data.model.LocalProfile
 import com.example.data.model.MediaCardItem
 import com.example.data.model.MediaItemType
 import com.example.data.model.NavTab
 import com.example.data.model.PlaybackState
 import com.example.data.model.PlaybackUiEvent
+import com.example.data.model.ReleaseInfo
 import com.example.data.model.SearchResults
 import com.example.data.model.Track
+import com.example.data.model.UpdateCheckState
 import com.example.data.model.UserPlaylist
 import com.example.data.model.UserSession
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.SongPalette
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,6 +45,8 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val container = (application as NaadaApplication).container
     private val repository = container.repository
+    private val updateChecker = container.updateChecker
+    private val audioCacheManager = container.audioCacheManager
     val playbackController = container.playbackController
     private val colorEngine = container.dynamicColorEngine
 
@@ -49,6 +58,18 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
     val session: StateFlow<UserSession> = repository.sessionFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSession())
+
+    val localProfile: StateFlow<LocalProfile> = repository.localProfileFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LocalProfile())
+
+    val listeningStats: StateFlow<ListeningStats> = repository.listeningStatsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListeningStats())
+
+    val audioCacheCapMb: StateFlow<Int> = repository.audioCacheCapMbFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 512)
+
+    val pinnedTrackIds: StateFlow<Set<String>> = repository.pinnedTrackIdsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val activeTheme: StateFlow<AccentPreset> = repository.themeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccentPreset.IRIS)
@@ -77,6 +98,21 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _showSplash = MutableStateFlow(true)
     val showSplash: StateFlow<Boolean> = _showSplash.asStateFlow()
+
+    private val _showOnboarding = MutableStateFlow(false)
+    val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
+
+    private val _audioCacheSizeMb = MutableStateFlow(0f)
+    val audioCacheSizeMb: StateFlow<Float> = _audioCacheSizeMb.asStateFlow()
+
+    private val _updateState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
+    val updateState: StateFlow<UpdateCheckState> = _updateState.asStateFlow()
+
+    private val _updateBannerDismissed = MutableStateFlow(false)
+    val updateBannerDismissed: StateFlow<Boolean> = _updateBannerDismissed.asStateFlow()
+
+    private val _showUpdateDialog = MutableStateFlow<ReleaseInfo?>(null)
+    val showUpdateDialog: StateFlow<ReleaseInfo?> = _showUpdateDialog.asStateFlow()
 
     private val _isWakingServer = MutableStateFlow(false)
     val isWakingServer: StateFlow<Boolean> = _isWakingServer.asStateFlow()
@@ -152,19 +188,13 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeUnauthorizedEvents() {
         viewModelScope.launch {
             repository.unauthorizedEvents.collect {
-                homeJob?.cancel()
+                // Keep local profile & curated starter home accessible — never force cloud login.
                 _homeError.value = null
                 _homeLoading.value = false
                 _isSyncingHome.value = false
-                _detailError.value = null
-                _detailLoading.value = false
-                _searchError.value = null
-                _isSearching.value = false
-                _showSettings.value = false
-                _showNowPlaying.value = false
-                _homeShelves.value = emptyList()
-                _showStarterFallback.value = false
-                _showLogin.value = true
+                if (_homeShelves.value.isEmpty()) {
+                    _showStarterFallback.value = true
+                }
             }
         }
     }
@@ -177,25 +207,25 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
                 if (_showSplash.value) _isWakingServer.value = true
             }
 
-            // Immediately hydrate cached Home shelves while auth check runs.
+            // Read local onboarding profile first (never forces cloud login).
+            val profile = repository.getLocalProfile()
+            _showOnboarding.value = !profile.onboarded
+
+            // Immediately hydrate cached Home shelves while backend sync runs.
             val cached = repository.getCachedHomeShelves()
             if (cached.isNotEmpty()) {
                 _homeShelves.value = cached
                 _homeLoading.value = false
             }
 
-            // Check session first so logged-out users land straight on LoginScreen without a 401 flash.
-            val sessionResult = repository.checkSession()
-            val isAuthenticated = sessionResult.getOrNull()?.isAuthenticated == true
-            if (isAuthenticated) {
-                _showLogin.value = false
-                loadHome()
-            } else {
-                _homeLoading.value = false
-                _homeError.value = null
-                _homeShelves.value = emptyList()
-                _showLogin.value = true
-            }
+            // Silently check cloud session if any, then load Home feed (falling back cleanly to starter shelves).
+            repository.checkSession()
+            _showLogin.value = false
+            loadHome()
+
+            // Refresh live cache usage and run a silent GitHub Releases update check once per launch.
+            refreshAudioCacheSize()
+            launch { checkForUpdates(manual = false) }
 
             val elapsed = System.currentTimeMillis() - startMs
             if (elapsed < 1500L) {
@@ -289,8 +319,9 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
                     _isSyncingHome.value = false
                     _homeLoading.value = false
                     _homeError.value = null
-                    _homeShelves.value = emptyList()
-                    _showLogin.value = true
+                    if (_homeShelves.value.isEmpty()) {
+                        _showStarterFallback.value = true
+                    }
                     return@launch
                 }
 
@@ -396,7 +427,11 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
                     val result = when (item.type) {
                         MediaItemType.ALBUM -> repository.fetchAlbum(item.id)
                         MediaItemType.PLAYLIST -> repository.fetchPlaylist(item.id)
-                        MediaItemType.ARTIST -> repository.fetchArtist(item.id)
+                        MediaItemType.ARTIST -> repository.fetchArtist(
+                            id = item.id,
+                            fallbackName = item.title,
+                            fallbackArtworkUrl = item.artworkUrl
+                        )
                     }
                     result
                         .onSuccess { _detailCollection.value = it }
@@ -523,8 +558,152 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
     fun clearLocalCache() {
         viewModelScope.launch {
             repository.clearLocalCache()
-            _toastMessage.tryEmit("Recent cache cleared")
+            audioCacheManager.clearAll()
+            repository.clearPinnedTracks()
+            refreshAudioCacheSize()
+            _toastMessage.tryEmit("Cache cleared")
         }
+    }
+
+    fun completeOnboarding(displayName: String, favoriteGenres: List<String>) {
+        viewModelScope.launch {
+            val cleanedName = displayName.trim().ifBlank { "Listener" }
+            repository.saveLocalProfile(
+                displayName = cleanedName,
+                favoriteGenres = favoriteGenres,
+                onboarded = true
+            )
+            _showOnboarding.value = false
+            _toastMessage.tryEmit("Welcome, $cleanedName!")
+        }
+    }
+
+    fun skipOnboarding() {
+        viewModelScope.launch {
+            repository.saveLocalProfile(
+                displayName = "",
+                favoriteGenres = emptyList(),
+                onboarded = true
+            )
+            _showOnboarding.value = false
+        }
+    }
+
+    fun updateLocalProfile(displayName: String, favoriteGenres: List<String>) {
+        viewModelScope.launch {
+            repository.saveLocalProfile(
+                displayName = displayName.trim(),
+                favoriteGenres = favoriteGenres,
+                onboarded = true
+            )
+            _toastMessage.tryEmit("Profile updated")
+        }
+    }
+
+    fun setAudioCacheCapMb(capMb: Int) {
+        viewModelScope.launch {
+            repository.setAudioCacheCapMb(capMb)
+            audioCacheManager.setMaxCacheSizeMb(capMb)
+            refreshAudioCacheSize()
+            _toastMessage.tryEmit(
+                if (capMb >= 1024) "Offline cache limit set to ${capMb / 1024} GB"
+                else "Offline cache limit set to $capMb MB"
+            )
+        }
+    }
+
+    fun refreshAudioCacheSize() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val sizeMb = audioCacheManager.getCacheSizeMb()
+            _audioCacheSizeMb.value = sizeMb
+        }
+    }
+
+    fun toggleOfflinePin(track: Track) {
+        val alreadyPinned = track.id in pinnedTrackIds.value
+        viewModelScope.launch {
+            if (alreadyPinned) {
+                playbackController.removeOfflineTrack(track.id)
+                refreshAudioCacheSize()
+                _toastMessage.tryEmit("Removed offline copy of ${track.title}")
+            } else {
+                _toastMessage.tryEmit("Saving ${track.title} for offline…")
+                playbackController.pinTrackForOffline(track)
+                    .onSuccess {
+                        refreshAudioCacheSize()
+                        _toastMessage.tryEmit("Saved \"${track.title}\" for offline")
+                    }
+                    .onFailure { err ->
+                        _toastMessage.tryEmit(err.message ?: "Could not save offline copy")
+                    }
+            }
+        }
+    }
+
+    suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
+        repository.exportBackupJson()
+    }
+
+    fun importBackupJson(rawJson: String) {
+        viewModelScope.launch {
+            repository.importBackupJson(rawJson)
+                .onSuccess {
+                    _toastMessage.tryEmit("Backup restored successfully")
+                }
+                .onFailure { err ->
+                    _toastMessage.tryEmit(err.message ?: "Invalid backup file")
+                }
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean) {
+        if (_updateState.value is UpdateCheckState.Checking) return
+        viewModelScope.launch {
+            if (manual) {
+                _updateState.value = UpdateCheckState.Checking
+            }
+            val currentVersion = BuildConfig.VERSION_NAME
+            updateChecker.fetchLatestRelease(currentVersion)
+                .onSuccess { release ->
+                    if (release != null) {
+                        _updateState.value = UpdateCheckState.Available(release)
+                        _updateBannerDismissed.value = false
+                        if (manual) {
+                            _showUpdateDialog.value = release
+                        }
+                    } else {
+                        _updateState.value = UpdateCheckState.UpToDate(currentVersion)
+                        if (manual) {
+                            _toastMessage.tryEmit("You're on the latest version (v$currentVersion)")
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    val message = err.message ?: "Could not check for updates"
+                    if (manual) {
+                        _updateState.value = UpdateCheckState.Error(message)
+                        _toastMessage.tryEmit(message)
+                    } else {
+                        _updateState.value = UpdateCheckState.Idle
+                    }
+                }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _updateBannerDismissed.value = true
+    }
+
+    fun openUpdateDialog(release: ReleaseInfo) {
+        _showUpdateDialog.value = release
+    }
+
+    fun dismissUpdateDialog() {
+        _showUpdateDialog.value = null
+    }
+
+    fun showToast(message: String) {
+        _toastMessage.tryEmit(message)
     }
 
     fun setNowPlayingVisible(visible: Boolean) {
@@ -533,5 +712,8 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSettingsVisible(visible: Boolean) {
         _showSettings.value = visible
+        if (visible) {
+            refreshAudioCacheSize()
+        }
     }
 }

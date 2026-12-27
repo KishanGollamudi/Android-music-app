@@ -96,8 +96,54 @@ data class UserSession(
     val cookieHeader: String = ""
 )
 
+@Immutable
+data class LocalProfile(
+    val displayName: String = "",
+    val favoriteGenres: List<String> = emptyList(),
+    val onboarded: Boolean = false
+)
+
+@Immutable
+data class ListeningStats(
+    val tracksPlayed: Int = 0,
+    val totalListeningMs: Long = 0L,
+    val likedCount: Int = 0,
+    val playlistCount: Int = 0
+)
+
+enum class SleepTimerOption(val label: String, val durationMs: Long) {
+    OFF("Off", 0L),
+    MIN_15("15 min", 15L * 60_000L),
+    MIN_30("30 min", 30L * 60_000L),
+    MIN_45("45 min", 45L * 60_000L),
+    MIN_60("60 min", 60L * 60_000L),
+    END_OF_TRACK("End of current track", -1L)
+}
+
+@Immutable
+data class ReleaseInfo(
+    val tagName: String,
+    val name: String,
+    val body: String,
+    val downloadUrl: String,
+    val htmlUrl: String
+)
+
+sealed interface UpdateCheckState {
+    data object Idle : UpdateCheckState
+    data object Checking : UpdateCheckState
+    data class UpToDate(val currentVersion: String) : UpdateCheckState
+    data class Available(val release: ReleaseInfo) : UpdateCheckState
+    data class Error(val message: String) : UpdateCheckState
+}
+
 sealed interface StreamResolution {
-    data class DirectAudio(val url: String) : StreamResolution
+    data class DirectAudio(
+        val url: String,
+        val matchedTitle: String? = null,
+        val matchedArtist: String? = null,
+        val matchedDurationMs: Long? = null
+    ) : StreamResolution
     data class YouTube(val videoId: String) : StreamResolution
 }
 
@@ -126,10 +172,13 @@ data class PlaybackState(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val activeEngine: ActiveEngine = ActiveEngine.NONE,
+    val activeStreamSource: String = "NONE",
     val activeYouTubeVideoId: String? = null,
     val lyrics: String? = null,
     val syncedLyrics: List<LyricLine> = emptyList(),
     val isLoadingLyrics: Boolean = false,
+    val sleepTimerOption: SleepTimerOption = SleepTimerOption.OFF,
+    val sleepTimerRemainingMs: Long = 0L,
     val errorMessage: String? = null
 )
 

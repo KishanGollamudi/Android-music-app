@@ -2,72 +2,109 @@
 
 # naada. (नाद)
 
-**Song-adaptive music streaming, mood radio, live stations & synced lyrics for Android.**
+**Open-source, privacy-first Android music streaming with song-adaptive UI, synced LRCLib lyrics, offline audio caching, and no forced login.**
 
 Built with **Kotlin**, **Jetpack Compose**, **Material 3**, **Media3 ExoPlayer**, **NewPipeExtractor**, and **Room + DataStore**.
 
-*Built by Kishan Gollamudi* • `v1.0.0` • **MIT License**
+![Platform](https://img.shields.io/badge/Platform-Android%20(API%2024%2B)-7CE7C7?style=flat-square&logo=android&logoColor=0B0C10)
+![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-9D8DF1?style=flat-square&logo=kotlin&logoColor=white)
+![Media3](https://img.shields.io/badge/Playback-Media3%20ExoPlayer-93C5FD?style=flat-square)
+![License](https://img.shields.io/badge/License-MIT-D98BFF?style=flat-square)
+
+*Built by Kishan Gollamudi* • `v1.0` • **[Latest Releases](https://github.com/KishanGollamudi/Android-music-app/releases)**
 
 </div>
 
 ---
 
+## About Naada
+
+**Naada** (*नाद* — Sanskrit for sound and resonance) is a sleek, obsidian-dark Android music player designed for effortless listening across both Indian and international catalogs. Built around a deep dark canvas (`#0B0C10`) with soft **Iris (`#9D8DF1`) → Mint (`#7CE7C7`)** pastel accents and a minimalist geometric **damru** (hourglass drum) identity, Naada adapts its ambient interface dynamically to the artwork of whatever song is playing.
+
+Unlike closed streaming clients that lock basic browsing behind mandatory accounts or suffer from broken YouTube WebView embeds, Naada lets you launch directly into a local profile, browse and search immediately with zero forced sign-in, stream audio natively through **Media3 ExoPlayer**, cache tracks offline, read live time-synced lyrics, and back up your entire library to a portable JSON file on your device.
+
+---
+
 ## Screenshots
 
-> **Note:** Because this cloud build environment runs without an Android Emulator or ADB access, the previews below are design-faithful visual renders of the built Naada screens (`Iris` default theme & `Mint` song-adaptive state). To replace them with live emulator captures at any time, run `adb exec-out screencap -p > docs/screenshots/<name>.png` or execute the Maestro flow in `.maestro/mehfil_e2e.yaml`.
+> **Note:** Because this cloud build environment runs without an Android Emulator or ADB access, the previews below are design-faithful visual renders of the latest Naada screens (`Iris` default theme & `Mint` song-adaptive state). To replace them with live device captures at any time, run `adb exec-out screencap -p > docs/screenshots/<name>.png` or execute the Maestro flow in `.maestro/mehfil_e2e.yaml`.
 
 <table align="center">
   <tr>
     <td align="center" width="33%">
-      <strong>Splash & Attribution</strong><br /><br />
-      <img src="docs/screenshots/splash.jpg" alt="Naada Splash Screen" width="240" />
-    </td>
-    <td align="center" width="33%">
-      <strong>Sign In</strong><br /><br />
-      <img src="docs/screenshots/login.jpg" alt="Naada Login Screen" width="240" />
+      <strong>Local Profile Onboarding</strong><br /><br />
+      <img src="docs/screenshots/onboarding.jpg" alt="Naada Onboarding Screen" width="240" />
     </td>
     <td align="center" width="33%">
       <strong>Home & Mini-Player</strong><br /><br />
       <img src="docs/screenshots/home.jpg" alt="Naada Home Screen" width="240" />
     </td>
+    <td align="center" width="33%">
+      <strong>Discover & Search</strong><br /><br />
+      <img src="docs/screenshots/search.jpg" alt="Naada Discover and Search Screen" width="240" />
+    </td>
   </tr>
   <tr>
-    <td align="center" width="33%">
-      <strong>Search & History</strong><br /><br />
-      <img src="docs/screenshots/search.jpg" alt="Naada Search Screen" width="240" />
-    </td>
-    <td align="center" width="33%">
-      <strong>Now Playing (Adaptive Theme)</strong><br /><br />
+    <td align="center" width="50%">
+      <strong>Now Playing (Adaptive Theme & Lyrics)</strong><br /><br />
       <img src="docs/screenshots/now_playing.jpg" alt="Naada Now Playing Screen" width="240" />
     </td>
-    <td align="center" width="33%">
-      <strong>Settings, Themes & About</strong><br /><br />
-      <img src="docs/screenshots/settings.jpg" alt="Naada Settings Sheet" width="240" />
+    <td align="center" width="50%">
+      <strong>Settings, Cache & Backup</strong><br /><br />
+      <img src="docs/screenshots/settings.jpg" alt="Naada Settings and Profile Screen" width="240" />
     </td>
   </tr>
 </table>
 
 ---
 
-## Highlights
+## Features
 
-- **Unified ExoPlayer Playback (JioSaavn Native + On-Device NewPipeExtractor)**
-  - **Priority 1 (`NATIVE_SAAVN`):** Inspects `GET /stream?id=` redirect headers manually (`followRedirects(false)`) and streams direct HTTP `302` audio URLs immediately in Media3 `ExoPlayer`.
-  - **Priority 2 (`ON_DEVICE_NEWPIPE`):** Resolves international / non-native tracks directly on-device via **NewPipeExtractor** (highest-bitrate `M4A`/`OPUS` audio-only stream) and plays them straight inside `ExoPlayer`—eliminating YouTube WebView embed blocks (`101`/`150`/`152`/`153`).
-  - **Fast Startup & Prefetching:** Shares a single OkHttp connection pool across API, stream resolution, lyrics, and artwork; uses tuned `DefaultLoadControl` (`bufferForPlaybackMs = 1500`); and prefetches the next queued track's stream URL on `Dispatchers.IO` for instant skips.
-- **System Integration & Background Reliability**
-  - Unified `MediaSessionService` powers lock-screen artwork, play/pause, skip next/previous, and seek bar controls for both JioSaavn Native and NewPipeExtractor tracks under the **`Naada Playback`** notification channel.
-  - Proper audio focus handling and `ACTION_AUDIO_BECOMING_NOISY` pause playback cleanly when headphones/Bluetooth disconnect.
-- **Persistent Playlists & Add-to-Playlist Everywhere**
-  - Room database (v2 with non-destructive migration) persists Liked Songs, user-created playlists, ordered track lists, and a 20-minute TTL search cache across app restarts and device reboots.
-  - Create, rename, delete, shuffle, and remove tracks from playlists in **Library**, or add any song via the overflow menu on Home/Search/Library/Detail and inside **Now Playing**.
+- **Unified Media3 ExoPlayer Playback**
+  - **`NATIVE_SAAVN` (Priority 1):** Manually inspects `GET /stream?id=` redirects (`followRedirects(false)`) and streams direct JioSaavn audio URLs inside **Media3 ExoPlayer**.
+  - **`ON_DEVICE_NEWPIPE` (Priority 2):** Resolves international and non-native tracks directly on-device via **NewPipeExtractor** (picking the highest-bitrate `M4A`/`OPUS` audio-only stream) with a 2-hour URL cache—eliminating YouTube WebView embed blocks (`101`/`150`/`152`/`153`).
+  - **`OFFLINE_CACHE`:** Plays previously cached or pinned audio immediately from local storage with zero buffering.
+  - **Bot-Block Resilience:** Detects YouTube `LOGIN_REQUIRED` / captcha blocks immediately, applies a cooldown window, and falls back to strictly validated direct streams without retry storms.
+- **Strict Stream Matching & Wrong-Song Protection**
+  - Validates candidate streams through `StreamMatchValidator` before playback: normalized core title match, primary artist token check, junk/cover/karaoke/lofi/remix/slowed/8D rejection, and `±8s` duration tolerance.
+  - Scores YouTube search candidates (`official audio` and `- Topic` studio channels favored; non-matching/cover uploads rejected).
+  - Includes a **"Wrong song? Try Alternate Source"** action in Now Playing that bypasses the cached source and restarts cleanly from `0:00`.
+- **No-Login Discover & Search**
+  - Public `/api/search` and `/api/home` requests never require a backend session—stale cookies are automatically cleared and retried anonymously on HTTP `401` without interrupting the user with sign-in errors.
+  - Automatically falls back to unauthenticated on-device **NewPipeExtractor** YouTube search if the backend search is unreachable.
+  - Includes a **`Native Only`** filter chip, mood/genre discovery cards, recent search history, and a 20-minute Room-backed search cache.
+- **Local Profile, Stats & JSON Backup**
+  - Lightweight first-launch onboarding lets you set a display name and optional favorite genres—stored locally in **DataStore** with **no forced cloud account**.
+  - Tracks simple listening stats (plays, total listening time, liked tracks, and playlists) right inside **Settings & Profile**.
+  - **Export / Import Backup (JSON)** using Android's Storage Access Framework lets you back up and restore your profile, theme, stats, Likes, and all playlists to/from device storage.
+- **Offline Audio Caching**
+  - Powered by Media3 `SimpleCache` / `CacheDataSource` with a configurable storage cap (`128 MB`, `256 MB`, `512 MB`, `1 GB`, or `2 GB`).
+  - Pin or unpin individual tracks for offline playback from track menus or Now Playing, monitor live cache size, and clear cached audio in one tap.
 - **Time-Synced Lyrics (LRCLib)**
-  - Fetches synced LRC lyrics directly on-device from `lrclib.net` with automatic fallback to plain lyrics, cached per track in memory.
-  - Highlights the active lyric line in real time with smooth auto-scroll (pausing on manual scroll) and **tap-to-seek** on any line.
-- **Pastel Dark Theme System & Dynamic Palette**
-  - Built-in soft pastel themes (**Iris**, **Mint**, **Cloud**, **Cyberpunk Lavender**) blended dynamically with active album-art colors via AndroidX `Palette`.
-- **Launch & Polish**
-  - AndroidX **SplashScreen API** transitioning into `NaadaSplashScreen` with **`Built by Kishan Gollamudi`** attribution (minimum 1.5s hold), edge-to-edge layout, predictive back, and haptic feedback.
+  - Fetches synced LRC lyrics directly on-device from `lrclib.net` with fallback to plain lyrics from the backend.
+  - Highlights the active lyric line in real time with smooth auto-scroll and **tap-to-seek** support.
+- **Library, Playlists & Rich Player Controls**
+  - **Room Database (v2)** persists Liked Songs, user playlists, ordered track lists, and listening history across app restarts and device reboots.
+  - Full-featured **Now Playing** screen with dynamic artwork tinting (`Palette`), **WaveformScrubber**, drag-to-reorder interactive queue, **Sleep Timer** (`15`/`30`/`45`/`60 min` or end of track), system **Equalizer** shortcut, and share sheet.
+  - Floating frosted bottom navigation bar (**Home**, **Search**, **Library**, **Profile**) anchored by an elevated glowing Now Playing / Equalizer button.
+- **Soft Pastel Themes & In-App Updates**
+  - Choose between **Iris** (default), **Mint**, **Cloud**, and **Cyberpunk** accent presets, each blending smoothly with active album artwork.
+  - Background **MediaSessionService** (`Naada Playback` notification channel) handles lock-screen metadata, seeking, audio focus, and headphone disconnect (`ACTION_AUDIO_BECOMING_NOISY`).
+  - Lightweight **GitHub Releases** update checker compares the installed version against the latest published release and lets you download new APKs right from **Settings**.
+
+---
+
+## Tech Stack
+
+| Layer | Libraries & Technologies |
+| :--- | :--- |
+| **UI & Styling** | Kotlin, Jetpack Compose, Material Design 3, AndroidX `Palette`, `SplashScreen` API, `Coil` |
+| **Architecture** | MVVM (`AndroidViewModel` + `StateFlow`), manual `AppContainer` DI, Kotlin Coroutines & Flow |
+| **Playback & Audio** | AndroidX `Media3 ExoPlayer`, `MediaSessionService`, `SimpleCache` / `CacheDataSource` |
+| **Stream Extraction** | `NewPipeExtractor` with OkHttp downloader bridge + custom `StreamMatchValidator` |
+| **Networking** | `OkHttp` (shared connection pool), persistent DataStore-backed `CookieJar`, LRCLib client |
+| **Persistence** | `Room` (v2 with non-destructive migrations), Jetpack `DataStore` Preferences, SAF JSON backup |
+| **Testing & CI** | JUnit, Robolectric (SDK 34), `kotlinx-coroutines-test`, Android Lint, GitHub Actions |
 
 ---
 
@@ -75,25 +112,38 @@ Built with **Kotlin**, **Jetpack Compose**, **Material 3**, **Media3 ExoPlayer**
 
 ```text
 app/src/main/java/com/example/
-├── MainActivity.kt                  # Edge-to-edge host, SplashScreen, off-screen WebView mount
-├── MehfilApplication.kt             # AppContainer, OkHttp clients, Coil ImageLoaderFactory
+├── MainActivity.kt                  # Edge-to-edge host, SplashScreen, SAF backup launchers
+├── NaadaApplication.kt              # AppContainer, shared OkHttpClient, Coil, cache, resolver
 ├── data/
-│   ├── local/                       # Room database (v2), DAOs, Entities, encrypted DataStore
-│   ├── model/                       # Models, StreamResolution sealed interface, ThemeInfo
-│   ├── remote/                      # Retrofit API, AuthInterceptor, CookieJar, JSON parser
-│   └── repository/                  # Offline-first sync, manual-redirect /stream resolver
+│   ├── backup/
+│   │   └── NaadaBackupManager.kt    # JSON export/import serialization for profile, Likes & playlists
+│   ├── local/
+│   │   ├── NaadaDatabase.kt         # Room DB (v2), DAOs, Entities (Likes, Playlists, Cache, History)
+│   │   └── SessionStore.kt          # DataStore preferences (local profile, stats, theme, cache cap)
+│   ├── model/
+│   │   └── Models.kt                # Track, SearchResults, PlaybackState, LocalProfile, ReleaseInfo
+│   ├── remote/
+│   │   ├── LrcLibClient.kt          # Direct on-device LRCLib synced lyrics client
+│   │   ├── NaadaApiClient.kt        # OkHttp client with public anonymous retry & manual redirects
+│   │   ├── NaadaJsonParser.kt       # Resilient JSON parsing for home, search & detail collections
+│   │   └── UpdateChecker.kt         # GitHub Releases API update checker
+│   └── repository/
+│       └── NaadaRepository.kt       # Cache-first search with NewPipe fallback, playlists & stats
 ├── player/
-│   ├── HybridPlaybackBridge.kt      # Shared state & transport delegate for MediaSession
-│   ├── MehfilPlaybackController.kt  # Unified ExoPlayer + YouTube hybrid controller
-│   ├── MehfilPlaybackService.kt     # MediaSessionService + Naada Playback channel + Noisy receiver
-│   └── YouTubeAudioEngine.kt        # Reusable off-screen YouTube IFrame API engine
+│   ├── AudioCacheManager.kt         # Media3 SimpleCache management & per-track offline pinning
+│   ├── NaadaPlaybackController.kt   # Unified ExoPlayer controller, matching, cooldown & prefetch
+│   ├── NaadaPlaybackService.kt      # MediaSessionService, Naada Playback channel & noisy receiver
+│   ├── OnDeviceStreamResolver.kt    # NewPipeExtractor audio resolver & fallback track search
+│   ├── StreamMatchValidator.kt      # Strict title, artist, junk-term & duration validator
+│   └── YouTubeAudioEngine.kt        # Legacy fallback helper
 └── ui/
-    ├── MainViewModel.kt             # StateFlow orchestration & cached home hydration
-    ├── components/                  # NaadaWordmark, MiniPlayerDock, WaveformScrubber, nav bar
-    ├── screens/                     # Splash, Login, Home, Search, Moods, Library, NowPlaying, Settings
-    └── theme/                       # Color presets, Typography, DynamicColorEngine, Theme
+    ├── NaadaViewModel.kt            # StateFlow orchestration, search, playback, cache & updates
+    ├── components/                  # Damru logo, FloatingBottomNavBar, MiniPlayerBar, WaveformScrubber
+    ├── screens/                     # Splash, Onboarding, Home, Discover, Library, Detail, NowPlaying, Settings
+    └── theme/                       # Accent presets (Iris, Mint, Cloud, Cyberpunk), DynamicColorEngine
 docs/screenshots/                    # README preview screenshots
-.maestro/mehfil_e2e.yaml             # End-to-end Maestro UI test flow
+.github/workflows/android-release.yml# Automated lint, debug APK build & GitHub Release publishing
+.maestro/mehfil_e2e.yaml             # End-to-end Maestro UI flow
 ```
 
 ---
@@ -101,29 +151,33 @@ docs/screenshots/                    # README preview screenshots
 ## Build & Run
 
 ### Prerequisites
-- Android Studio (latest) or JDK 17+
+- Android Studio (latest) or **JDK 17+**
 - Android SDK (`compileSdk 37`, `minSdk 24`)
 
-### Build Debug APK
+### Common Commands
 ```bash
+# Build the debug APK
 ./gradlew assembleDebug
+
+# Run local JVM / Robolectric unit tests
+./gradlew testDebugUnitTest
+
+# Run Android Lint checks
+./gradlew lintDebug
 ```
 
-The APK will be generated at:
+The debug APK is generated at:
 ```text
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### Run Maestro E2E Flow
-Provide credentials via environment variables (no hardcoded credentials are stored in the repo):
-```bash
-MEHFIL_USER=<your-username> MEHFIL_PASS=<your-password> maestro test .maestro/mehfil_e2e.yaml
-```
+### Automated Releases (GitHub Actions)
+Pushes to `main` (ignoring docs/Markdown changes) trigger `.github/workflows/android-release.yml`, which runs Android Lint, auto-bumps the version tag (`v0.0.1` → `v0.0.2` …), builds and DEX-verifies `Naada-<tag>.apk`, and publishes it to **GitHub Releases**. Unit tests run automatically on the `test` branch with retry handling for transient Maven Central rate limits.
 
 ### Notes on Identifiers
-- **Display Name / Branding:** `Naada` (`नाद`), notification channel `Naada Playback`.
-- **Backend Endpoint:** `https://mehfil-fm.onrender.com` (unchanged API contract).
-- **`applicationId` / `namespace`:** `com.aistudio.mehfil.krmfxq` / `com.example` (kept unchanged to preserve existing Gradle, DataStore/Room, and signing configurations).
+- **Display Name / Branding:** `naada.` (`नाद`), notification channel `Naada Playback`.
+- **Backend Endpoint:** `https://mehfil-fm.onrender.com` (public discovery/search works without sign-in; cloud sync is optional).
+- **`applicationId` / `namespace`:** `com.aistudio.mehfil.krmfxq` / `com.example` (kept unchanged to preserve existing Gradle, Room/DataStore, and signing compatibility).
 
 ---
 
@@ -133,4 +187,4 @@ This project is licensed under the **MIT License** — see the [LICENSE](LICENSE
 
 ## Credits
 
-**Built by Kishan Gollamudi** • Naada `v1.0.0`
+**Built by Kishan Gollamudi** • Naada (`नाद`) `v1.0`

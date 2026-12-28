@@ -602,7 +602,7 @@ class NaadaPlaybackController(
         }
     }
 
-    @OptIn(UnstableApi::class)
+    @androidx.annotation.OptIn(UnstableApi::class)
     private suspend fun playViaExoPlayer(
         track: Track,
         audioUrl: String,

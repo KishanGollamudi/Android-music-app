@@ -42,7 +42,18 @@ class AppContainer(context: Context) {
     val apiClient = NaadaApiClient(sessionStore, sharedOkHttpClient)
     val lrcLibClient = LrcLibClient(sharedOkHttpClient)
     val updateChecker = UpdateChecker(sharedOkHttpClient)
-    val repository = NaadaRepository(apiClient, sessionStore, database.naadaDao(), lrcLibClient)
+    val streamResolver = OnDeviceStreamResolver(
+        OkHttpNewPipeDownloader(OkHttpNewPipeDownloader.defaultClient(sharedOkHttpClient))
+    ).apply {
+        runCatching { ensureInitialized() }
+    }
+    val repository = NaadaRepository(
+        api = apiClient,
+        sessionStore = sessionStore,
+        dao = database.naadaDao(),
+        lrcLibClient = lrcLibClient,
+        streamResolver = streamResolver
+    )
     val audioCacheManager = AudioCacheManager.getInstance(context).also { cache ->
         appScope.launch {
             cache.setMaxCacheSizeMb(repository.getAudioCacheCapMb())
@@ -74,11 +85,6 @@ class AppContainer(context: Context) {
         .build()
 
     val dynamicColorEngine = DynamicColorEngine(context, imageLoader)
-    val streamResolver = OnDeviceStreamResolver(
-        OkHttpNewPipeDownloader(OkHttpNewPipeDownloader.defaultClient(sharedOkHttpClient))
-    ).apply {
-        runCatching { ensureInitialized() }
-    }
     val playbackController = NaadaPlaybackController(
         context = context,
         repository = repository,

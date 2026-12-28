@@ -21,6 +21,7 @@ import com.example.data.model.Track
 import com.example.data.model.UpdateCheckState
 import com.example.data.model.UserPlaylist
 import com.example.data.model.UserSession
+import com.example.data.remote.NaadaApiException
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.SongPalette
 import kotlinx.coroutines.Dispatchers
@@ -400,7 +401,17 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
                     tracks = results.tracks.sortedByDescending { it.isNativeStream }
                 )
             }
-            .onFailure { _searchError.value = it.message ?: "Search failed. Please try again." }
+            .onFailure { error ->
+                val rawMessage = error.message.orEmpty()
+                val isAuthError = (error is NaadaApiException && error.statusCode == 401) ||
+                    rawMessage.contains("session expired", ignoreCase = true) ||
+                    rawMessage.contains("please sign in", ignoreCase = true)
+                _searchError.value = if (isAuthError || rawMessage.isBlank()) {
+                    "Couldn't load search results right now. Please try again."
+                } else {
+                    rawMessage
+                }
+            }
         _isSearching.value = false
     }
 

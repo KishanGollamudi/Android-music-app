@@ -1,6 +1,7 @@
 package com.example.player
 
 import android.util.Log
+import com.example.data.model.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -293,6 +294,62 @@ class OnDeviceStreamResolver(
         }
     }
 
+    /**
+     * Performs an unauthenticated on-device YouTube track search via NewPipeExtractor
+     * as a fallback when the backend Search API is unavailable or returns 401.
+     */
+    suspend fun searchTracks(query: String, limit: Int = 20): Result<List<Track>> =
+        withContext(Dispatchers.IO) {
+            val trimmed = query.trim()
+            if (trimmed.isBlank()) return@withContext Result.success(emptyList())
+            try {
+                ensureInitialized()
+                val searchExtractor = ServiceList.YouTube.getSearchExtractor(trimmed)
+                searchExtractor.fetchPage()
+                coroutineContext.ensureActive()
+
+                val tracks = searchExtractor.initialPage.items
+                    .filterIsInstance<StreamInfoItem>()
+                    .filter { it.url.isNotBlank() }
+                    .filter { it.streamType != StreamType.LIVE_STREAM && it.streamType != StreamType.AUDIO_LIVE_STREAM }
+                    .mapNotNull { item ->
+                        val videoId = extractYouTubeVideoId(item.url) ?: return@mapNotNull null
+                        val title = item.name.orEmpty().trim()
+                        if (title.isBlank()) return@mapNotNull null
+                        val artwork = item.thumbnails
+                            .maxByOrNull { it.width * it.height }
+                            ?.url
+                            .orEmpty()
+                            .ifBlank { item.thumbnails.lastOrNull()?.url.orEmpty() }
+                        Track(
+                            id = videoId,
+                            title = title,
+                            artist = item.uploaderName.orEmpty().trim().ifBlank { "YouTube" },
+                            album = "",
+                            artworkUrl = artwork,
+                            durationMs = item.duration.coerceAtLeast(0L) * 1000L,
+                            source = "youtube"
+                        )
+                    }
+                    .distinctBy { it.id }
+                    .take(limit)
+
+                Log.d(TAG, "source=ON_DEVICE_NEWPIPE_SEARCH query='$trimmed' results=${tracks.size}")
+                Result.success(tracks)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "source=ON_DEVICE_NEWPIPE_SEARCH failed query='$trimmed' err=${t.message}")
+                Result.failure(t)
+            }
+        }
+
+    private fun extractYouTubeVideoId(url: String): String? {
+        YOUTUBE_V_PARAM.find(url)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { return it }
+        YOUTUBE_SHORT_URL.find(url)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { return it }
+        return null
+    }
+
     private fun getValidCached(key: String?): ResolvedAudioStream? {
         if (key == null) return null
         val entry = cache[key] ?: return null
@@ -434,6 +491,8 @@ class OnDeviceStreamResolver(
     companion object {
         private const val TAG = "NaadaPlayback"
         private const val CACHE_TTL_MS = 2L * 60 * 60 * 1000L // 2 hours
+        private val YOUTUBE_V_PARAM = Regex("""[?&]v=([A-Za-z0-9_-]{6,})""")
+        private val YOUTUBE_SHORT_URL = Regex("""(?:youtu\.be|youtube\.com/(?:shorts|embed|live))/([A-Za-z0-9_-]{6,})""")
 
         private val initLock = Any()
 

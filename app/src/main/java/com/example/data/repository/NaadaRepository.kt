@@ -27,6 +27,7 @@ import com.example.data.model.UserSession
 import com.example.data.remote.LrcLibClient
 import com.example.data.remote.LyricsPayload
 import com.example.data.remote.NaadaApiClient
+import com.example.player.OnDeviceStreamResolver
 import com.example.player.StreamMatchValidator
 import com.example.ui.theme.AccentPreset
 import kotlinx.coroutines.flow.Flow
@@ -41,7 +42,8 @@ class NaadaRepository(
     private val api: NaadaApiClient,
     private val sessionStore: SessionStore,
     private val dao: NaadaDao,
-    private val lrcLibClient: LrcLibClient
+    private val lrcLibClient: LrcLibClient,
+    private val streamResolver: OnDeviceStreamResolver? = null
 ) {
     private data class CachedSearchEntry(
         val results: SearchResults,
@@ -145,23 +147,38 @@ class NaadaRepository(
             }
         }
 
-        // 3. Network fetch & cache write.
-        val result = api.search(trimmed)
-        result.getOrNull()?.let { fetched ->
+        // 3. Network fetch (anonymous retry handled by NaadaApiClient) with on-device NewPipe fallback.
+        val apiResult = api.search(trimmed)
+        val fetched = apiResult.getOrNull()
+        if (fetched != null) {
             if (!fetched.isEmpty) {
-                searchMemoryCache.put(key, CachedSearchEntry(fetched, now))
-                runCatching {
-                    dao.upsertSearchCache(
-                        SearchCacheEntity(
-                            queryKey = key,
-                            payloadJson = serializeSearchResults(fetched),
-                            cachedAtMs = now
-                        )
-                    )
-                }
+                cacheSearchResults(key, fetched, now)
             }
+            return Result.success(fetched)
         }
-        return result
+
+        // Backend search failed (e.g., 401/offline/5xx) — fall back cleanly to on-device NewPipe search.
+        val fallbackTracks = streamResolver?.searchTracks(trimmed)?.getOrNull().orEmpty()
+        if (fallbackTracks.isNotEmpty()) {
+            val fallbackResults = SearchResults(tracks = fallbackTracks)
+            cacheSearchResults(key, fallbackResults, now)
+            return Result.success(fallbackResults)
+        }
+
+        return apiResult
+    }
+
+    private suspend fun cacheSearchResults(key: String, fetched: SearchResults, now: Long) {
+        searchMemoryCache.put(key, CachedSearchEntry(fetched, now))
+        runCatching {
+            dao.upsertSearchCache(
+                SearchCacheEntity(
+                    queryKey = key,
+                    payloadJson = serializeSearchResults(fetched),
+                    cachedAtMs = now
+                )
+            )
+        }
     }
 
     suspend fun fetchAlbum(id: String): Result<DetailCollection> = api.fetchAlbum(id)

@@ -137,6 +137,11 @@ class NaadaApiClient(
     private val _unauthorizedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val unauthorizedEvents: SharedFlow<Unit> = _unauthorizedEvents.asSharedFlow()
 
+    private fun isPublicPath(encodedPath: String): Boolean =
+        encodedPath.endsWith("/api/auth/login") ||
+            encodedPath.endsWith("/api/search") ||
+            encodedPath.endsWith("/api/home")
+
     private val headerInterceptor = Interceptor { chain ->
         val original = chain.request()
         val req = original.newBuilder()
@@ -146,7 +151,7 @@ class NaadaApiClient(
         val response = chain.proceed(req)
         if (response.code == 401 &&
             original.url.host.equals("mehfil-fm.onrender.com", ignoreCase = true) &&
-            !original.url.encodedPath.endsWith("/api/auth/login")
+            !isPublicPath(original.url.encodedPath)
         ) {
             runCatching { runBlocking { cookieJar.clear() } }
             _unauthorizedEvents.tryEmit(Unit)
@@ -160,6 +165,20 @@ class NaadaApiClient(
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
         .addInterceptor(headerInterceptor)
+        .build()
+
+    // Cookie-less derived client (shares ConnectionPool) for public Search & Discover requests.
+    private val publicClient: OkHttpClient = baseClient.newBuilder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val req = chain.request().newBuilder()
+                .header("Accept", "application/json")
+                .header("User-Agent", "Naada-Android/1.0")
+                .build()
+            chain.proceed(req)
+        }
         .build()
 
     // Dedicated derived client (shares ConnectionPool) strictly for GET /stream?id= manual redirects.
@@ -257,44 +276,63 @@ class NaadaApiClient(
         cookieJar.clear()
     }
 
+    private suspend fun executePublicGet(url: String, errorPrefix: String): String {
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .build()
+
+        if (cookieJar.getHeaderString().isBlank()) {
+            return publicClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw NaadaApiException("$errorPrefix (${response.code})", response.code)
+                }
+                body
+            }
+        }
+
+        var retryAnonymously = false
+        val body = apiClient.newCall(request).execute().use { response ->
+            val responseBody = response.body?.string().orEmpty()
+            when {
+                response.code == 401 -> {
+                    retryAnonymously = true
+                    null
+                }
+                !response.isSuccessful -> {
+                    throw NaadaApiException("$errorPrefix (${response.code})", response.code)
+                }
+                else -> responseBody
+            }
+        }
+        if (!retryAnonymously && body != null) {
+            return body
+        }
+
+        // Clear stale auth cookies and retry public Discover / Search anonymously.
+        cookieJar.clear()
+        return publicClient.newCall(request).execute().use { response ->
+            val responseBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw NaadaApiException("$errorPrefix (${response.code})", response.code)
+            }
+            responseBody
+        }
+    }
+
     suspend fun fetchHome(): Result<List<HomeShelf>> = withContext(Dispatchers.IO) {
         runCatching {
-            val request = Request.Builder()
-                .url("$baseUrl/api/home")
-                .get()
-                .build()
-            apiClient.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (response.code == 401) {
-                    cookieJar.clear()
-                    throw NaadaApiException("Session expired. Please sign in.", 401)
-                }
-                if (!response.isSuccessful) {
-                    throw NaadaApiException("Unable to load home feed (${response.code})", response.code)
-                }
-                NaadaJsonParser.parseHomeShelves(body, baseUrl)
-            }
+            val body = executePublicGet("$baseUrl/api/home", "Unable to load home feed")
+            NaadaJsonParser.parseHomeShelves(body, baseUrl)
         }
     }
 
     suspend fun search(query: String): Result<SearchResults> = withContext(Dispatchers.IO) {
         runCatching {
             val encoded = Uri.encode(query.trim())
-            val request = Request.Builder()
-                .url("$baseUrl/api/search?q=$encoded")
-                .get()
-                .build()
-            apiClient.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (response.code == 401) {
-                    cookieJar.clear()
-                    throw NaadaApiException("Session expired. Please sign in.", 401)
-                }
-                if (!response.isSuccessful) {
-                    throw NaadaApiException("Search failed (${response.code})", response.code)
-                }
-                NaadaJsonParser.parseSearchResults(body, baseUrl)
-            }
+            val body = executePublicGet("$baseUrl/api/search?q=$encoded", "Search unavailable")
+            NaadaJsonParser.parseSearchResults(body, baseUrl)
         }
     }
 

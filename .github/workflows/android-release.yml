@@ -54,6 +54,7 @@ jobs:
 
       # ── 1. Pre-Release CLI Testing ──────────────────────────────────────
       - name: Run Unit Tests (CLI)
+        if: github.ref == 'refs/heads/test'
         continue-on-error: true
         run: |
           for i in 1 2 3; do

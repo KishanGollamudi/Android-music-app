@@ -11,6 +11,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
@@ -601,6 +602,7 @@ class NaadaPlaybackController(
         }
     }
 
+    @OptIn(UnstableApi::class)
     private suspend fun playViaExoPlayer(
         track: Track,
         audioUrl: String,

@@ -72,7 +72,7 @@ Download the latest signed APK directly from **[GitHub Releases](https://github.
 
 ---
 
-## Features (`v0.0.6`)
+## Features (`v0.0.7`)
 
 ### Playback & Audio Engine
 - **Background Media3 Playback:** Foreground `NaadaPlaybackService` (`MediaSessionService`) with lock-screen metadata, seeking, audio focus, notification controls (`Naada Playback`), and headphone-disconnect handling.
@@ -157,4 +157,4 @@ Debug APKs are output to `app/build/outputs/apk/debug/app-debug.apk`.
 
 Licensed under the **MIT License** — see [LICENSE](LICENSE) for details.
 
-**Built by Kishan Gollamudi** • Naada (`नाद`) `v0.0.6`
+**Built by Kishan Gollamudi** • Naada (`नाद`) `v0.0.7`

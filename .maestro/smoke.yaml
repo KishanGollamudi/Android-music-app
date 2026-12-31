@@ -28,8 +28,10 @@ appId: com.aistudio.mehfil.krmfxq
 - assertVisible: "Discover"
 
 # Search for "Layla"
-- tapOn:
-    id: "search_input"
+- extendedWaitUntil:
+    visible: "Songs, albums, artists, moods..."
+    timeout: 10000
+- tapOn: "Songs, albums, artists, moods..."
 - inputText: "Layla"
 - pressKey: Enter
 - hideKeyboard

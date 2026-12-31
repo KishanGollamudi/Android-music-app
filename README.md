@@ -10,9 +10,9 @@
 [![AI-QA Automation](https://img.shields.io/badge/CI%2FQA-AI--QA%20Automation%20(qa)-22C55E?style=flat-square&logo=githubactions&logoColor=white)](https://github.com/KishanGollamudi/Android-music-app/actions)
 [![License](https://img.shields.io/badge/License-MIT-D98BFF?style=flat-square)](LICENSE)
 
-*Built by Kishan Gollamudi* • `v0.0.6` • Package: `com.aistudio.mehfil.krmfxq`
+*Built by Kishan Gollamudi* • `v0.0.7` • Package: `com.aistudio.mehfil.krmfxq`
 
-**[⬇ Download Latest APK (`v0.0.6`)](https://github.com/KishanGollamudi/Android-music-app/releases/latest)**
+**[⬇ Download Latest APK (`v0.0.7`)](https://github.com/KishanGollamudi/Android-music-app/releases/latest)**
 
 </div>
 

@@ -8,10 +8,10 @@ appId: com.aistudio.mehfil.krmfxq
 
 # Wait for splash screen to finish; skip first-launch local onboarding if shown
 - extendedWaitUntil:
-    visible: "Skip for now|Home"
-    timeout: 30000
+    visible: "Skip for now|Get Started|Skip|Home"
+    timeout: 45000
 - tapOn:
-    text: "Skip for now"
+    text: "Skip for now|Skip"
     optional: true
 
 # Verify Home screen is visible

@@ -60,6 +60,7 @@ fun DetailScreen(
     bottomPadding: PaddingValues,
     onBack: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onTogglePlayPause: () -> Unit = {},
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
@@ -251,7 +252,13 @@ fun DetailScreen(
                         track = track,
                         isCurrent = isCurrent,
                         isPlaying = isCurrent && playbackState.isPlaying,
-                        onRowClick = { onPlayTrack(track, collection.tracks) },
+                        isBuffering = isCurrent && playbackState.isBuffering,
+                        onRowClick = {
+                            if (isCurrent) onTogglePlayPause() else onPlayTrack(track, collection.tracks)
+                        },
+                        onPlayPauseClick = {
+                            if (isCurrent) onTogglePlayPause() else onPlayTrack(track, collection.tracks)
+                        },
                         onPlayNext = { onPlayNext(track) },
                         onAddToQueue = { onAddToQueue(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },

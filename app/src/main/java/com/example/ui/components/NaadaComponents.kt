@@ -46,7 +46,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -148,6 +150,7 @@ fun NaadaTrackRow(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSongPalette.current
+    val haptic = LocalHapticFeedback.current
     val rowBg = if (isCurrent) palette.surfaceTint.copy(alpha = 0.55f) else Color.Transparent
 
     Row(
@@ -232,7 +235,12 @@ fun NaadaTrackRow(
             }
         }
 
-        IconButton(onClick = onToggleLike) {
+        IconButton(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggleLike()
+            }
+        ) {
             Icon(
                 imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 contentDescription = if (isLiked) "Unlike ${track.title}" else "Like ${track.title}",

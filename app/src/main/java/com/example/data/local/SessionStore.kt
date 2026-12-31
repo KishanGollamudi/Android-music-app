@@ -52,6 +52,7 @@ class SessionStore(private val context: Context) {
         // Offline audio cache preferences & pinned track IDs
         private val KEY_AUDIO_CACHE_CAP_MB = intPreferencesKey("audio_cache_cap_mb")
         private val KEY_PINNED_TRACK_IDS = stringSetPreferencesKey("pinned_offline_track_ids")
+        private val KEY_TRENDING_LANGUAGE = stringPreferencesKey("trending_language")
     }
 
     val sessionFlow: Flow<UserSession> = context.naadaDataStore.data.map { prefs ->
@@ -85,6 +86,10 @@ class SessionStore(private val context: Context) {
 
     val pinnedTrackIdsFlow: Flow<Set<String>> = context.naadaDataStore.data.map { prefs ->
         prefs[KEY_PINNED_TRACK_IDS] ?: emptySet()
+    }
+
+    val trendingLanguageFlow: Flow<String> = context.naadaDataStore.data.map { prefs ->
+        prefs[KEY_TRENDING_LANGUAGE]?.takeIf { it.isNotBlank() } ?: "All"
     }
 
     val themeFlow: Flow<AccentPreset> = context.naadaDataStore.data.map { prefs ->
@@ -190,6 +195,12 @@ class SessionStore(private val context: Context) {
     suspend fun clearPinnedTracks() {
         context.naadaDataStore.edit { prefs ->
             prefs[KEY_PINNED_TRACK_IDS] = emptySet()
+        }
+    }
+
+    suspend fun saveTrendingLanguage(language: String) {
+        context.naadaDataStore.edit { prefs ->
+            prefs[KEY_TRENDING_LANGUAGE] = language.trim().ifBlank { "All" }
         }
     }
 

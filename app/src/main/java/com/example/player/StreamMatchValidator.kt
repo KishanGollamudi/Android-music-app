@@ -327,4 +327,179 @@ object StreamMatchValidator {
         candidateArtist = matchedArtist,
         candidateDurationMs = matchedDurationMs
     )
+
+    const val MAX_MUSIC_DURATION_MS = 12L * 60L * 1000L // 12 minutes
+
+    private val nonMusicChannelMarkers = listOf(
+        "abn",
+        "tv9",
+        "ntv",
+        "sakshi",
+        "ndtv",
+        "tv5",
+        "eenadu",
+        "india today",
+        "republic tv",
+        "times now",
+        "aaj tak",
+        "zee news",
+        "cnn",
+        "bbc news",
+        "news18",
+        "mahaa news",
+        "hmtv"
+    )
+
+    private val nonMusicTitleMarkers = listOf(
+        "full movie",
+        "movie review",
+        "public talk",
+        "press meet",
+        "debate",
+        "exposed",
+        "cbi raid",
+        "breaking news",
+        "latest news",
+        "news bulletin",
+        "full episode",
+        "serial promo",
+        "comedy scenes",
+        "comedy clips",
+        "funny scenes",
+        "interview",
+        "podcast",
+        "reaction video",
+        "trailer breakdown"
+    )
+
+    private val officialMusicChannelMarkers = listOf(
+        "vevo",
+        "t series",
+        "tseries",
+        "lahari music",
+        "aditya music",
+        "sony music",
+        "zee music",
+        "saregama",
+        "think music",
+        "yrf",
+        "yash raj",
+        "tips official",
+        "tips music",
+        "sun music",
+        "anand audio",
+        "speed records",
+        "junglee music",
+        "times music",
+        "indie music label",
+        "dharma productions"
+    )
+
+    /**
+     * Returns true for obvious non-music uploads (news channels, debates, full movies,
+     * comedy/serial/review clips, or tracks longer than 12 minutes in song/trending lists).
+     */
+    fun isNonMusicUpload(
+        title: String,
+        channel: String,
+        durationMs: Long = 0L
+    ): Boolean {
+        if (durationMs > MAX_MUSIC_DURATION_MS) return true
+        val titleNorm = normalize(title)
+        val channelNorm = normalize(channel)
+        if (nonMusicChannelMarkers.any { marker ->
+                channelNorm == marker || containsWholePhrase(channelNorm, marker)
+            }
+        ) {
+            return true
+        }
+        if (nonMusicTitleMarkers.any { marker -> containsWholePhrase(titleNorm, marker) }) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Returns true when the channel is a recognized official music label, VEVO, or YouTube Music `- Topic` channel.
+     */
+    fun isOfficialMusicChannel(channel: String): Boolean {
+        val trimmed = channel.trim()
+        if (trimmed.isBlank()) return false
+        if (trimmed.endsWith("- Topic", ignoreCase = true)) return true
+        val norm = normalize(trimmed)
+        if (norm.endsWith(" topic") ||
+            norm.endsWith(" vevo") ||
+            (norm.length > 4 && norm.endsWith("vevo"))
+        ) {
+            return true
+        }
+        return officialMusicChannelMarkers.any { marker ->
+            norm == marker || containsWholePhrase(norm, marker)
+        }
+    }
+
+    /**
+     * Ranks song search results so official music labels/Topic/VEVO uploads and normal song
+     * lengths appear before unofficial re-uploads.
+     */
+    fun musicQualityScore(
+        title: String,
+        channel: String,
+        durationMs: Long = 0L
+    ): Int {
+        if (isNonMusicUpload(title, channel, durationMs)) return -100
+        var score = 0
+        val trimmedChannel = channel.trim()
+        val titleNorm = normalize(title)
+        if (trimmedChannel.endsWith("- Topic", ignoreCase = true)) score += 65
+        else if (isOfficialMusicChannel(trimmedChannel)) score += 45
+
+        if (containsWholePhrase(titleNorm, "official audio") ||
+            containsWholePhrase(titleNorm, "official video") ||
+            containsWholePhrase(titleNorm, "lyrical") ||
+            containsWholePhrase(titleNorm, "full song")
+        ) {
+            score += 15
+        }
+        if (durationMs in 60_000L..480_000L) {
+            score += 10
+        } else if (durationMs in 1L..35_000L) {
+            score -= 25
+        }
+        return score
+    }
+
+    /**
+     * Expands short language/genre chip labels into music-focused queries (e.g. `"Telugu"` -> `"Telugu hit songs"`).
+     */
+    fun formatChipQuery(chip: String): String {
+        val trimmed = chip.trim()
+        if (trimmed.isBlank()) return ""
+        val lower = trimmed.lowercase()
+        return when {
+            lower.contains("song") || lower.contains("music") || lower.contains("hit") -> trimmed
+            lower in setOf("telugu", "hindi", "tamil", "english", "kannada", "bengali", "malayalam", "punjabi") ->
+                "$trimmed hit songs"
+            else -> "$trimmed songs"
+        }
+    }
+
+    enum class InlineTrackAction {
+        TOGGLE_PLAY_PAUSE,
+        PLAY_NEW_TRACK
+    }
+
+    /**
+     * Single source of truth for inline Play/Pause behavior across every song list:
+     * tapping the active track toggles play/pause; tapping another track starts it.
+     */
+    fun resolveInlineTrackAction(
+        currentTrackId: String?,
+        tappedTrackId: String
+    ): InlineTrackAction = if (!currentTrackId.isNullOrBlank() && currentTrackId == tappedTrackId) {
+        InlineTrackAction.TOGGLE_PLAY_PAUSE
+    } else {
+        InlineTrackAction.PLAY_NEW_TRACK
+    }
 }
+

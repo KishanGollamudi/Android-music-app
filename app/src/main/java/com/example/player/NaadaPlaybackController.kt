@@ -3,10 +3,10 @@ package com.example.player
 import android.content.ComponentName
 import android.content.Context
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -716,7 +716,7 @@ class NaadaPlaybackController(
             .setAlbumTitle(track.album)
             .apply {
                 if (track.artworkUrl.isNotBlank()) {
-                    setArtworkUri(Uri.parse(track.artworkUrl))
+                    setArtworkUri(track.artworkUrl.toUri())
                 }
             }
             .build()
@@ -749,6 +749,52 @@ class NaadaPlaybackController(
         controller.play()
         Log.d(TAG, "ExoPlayer started source=$sourceTag track='${track.title}' startPositionMs=$startPositionMs")
         scheduleNextTrackPrefetch()
+    }
+
+    private var searchPrefetchJob: Job? = null
+
+    /**
+     * Lightweight background prefetch for the top [limit] search results on Dispatchers.IO so
+     * tapping a song starts faster. Respects the 2-hour resolver cache and native prefetch TTL.
+     */
+    fun prefetchTopSearchResults(tracks: List<Track>, limit: Int = 3) {
+        val candidates = tracks.take(limit)
+        if (candidates.isEmpty()) return
+        searchPrefetchJob?.cancel()
+        searchPrefetchJob = scope.launch(Dispatchers.IO) {
+            for (track in candidates) {
+                if (!isActive) return@launch
+                if (track.isNativeStream) {
+                    val existing = prefetchedNativeStreams[track.id]
+                    if (existing != null && System.currentTimeMillis() - existing.cachedAtMs <= NATIVE_PREFETCH_TTL_MS) {
+                        continue
+                    }
+                    runCatching {
+                        val res = repository.resolveStream(track.id).getOrNull()
+                        if (res is StreamResolution.DirectAudio && res.url.isNotBlank()) {
+                            prefetchedNativeStreams[track.id] = CachedDirectUrl(res.url, System.currentTimeMillis())
+                        }
+                    }
+                    continue
+                }
+                if (isYoutubeBotBlockCooldownActive()) return@launch
+                val ytId = track.id.takeIf { StreamMatchValidator.isYouTubeVideoId(it) }
+                if (streamResolver.isCached(track.title, track.artist, ytId)) continue
+                runCatching {
+                    val res = streamResolver.resolve(
+                        title = track.title,
+                        artist = track.artist,
+                        videoId = ytId,
+                        targetDurationMs = track.durationMs,
+                        forceRefresh = false
+                    )
+                    if (OnDeviceStreamResolver.isBotBlockedError(res.exceptionOrNull())) {
+                        markYoutubeBotBlocked()
+                        return@launch
+                    }
+                }
+            }
+        }
     }
 
     /**

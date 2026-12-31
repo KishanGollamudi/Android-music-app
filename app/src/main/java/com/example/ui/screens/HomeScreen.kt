@@ -56,6 +56,8 @@ import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -73,7 +75,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -129,6 +133,8 @@ private val starterMoods = listOf(
     StarterMoodCard("Global Pop", "World chart favorites", "Global Pop", Color(0xFF1F4E78), Color(0xFF131A30), Icons.Rounded.Public)
 )
 
+private val trendingLanguages = listOf("All", "Telugu", "Hindi", "Tamil", "English", "Kannada", "Bengali")
+
 @Composable
 fun HomeScreen(
     shelves: List<HomeShelf>,
@@ -140,6 +146,10 @@ fun HomeScreen(
     showStarterFallback: Boolean,
     displayName: String,
     bottomPadding: PaddingValues,
+    trendingLanguage: String = "All",
+    trendingTracks: List<Track> = emptyList(),
+    trendingLoading: Boolean = false,
+    onSelectTrendingLanguage: (String) -> Unit = {},
     onToggleViewMode: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -593,6 +603,89 @@ fun HomeScreen(
                 }
             }
 
+            // 6.5 Multi-Language Trending Songs Shelf
+            item(key = "trending_language_shelf") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeaderRow(
+                        title = "Trending Songs",
+                        trailingBadge = trendingLanguage.takeUnless { it == "All" } ?: "Global"
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("home_trending_language_row")
+                    ) {
+                        items(trendingLanguages, key = { "tr_lang_$it" }) { lang ->
+                            val selected = trendingLanguage.equals(lang, ignoreCase = true)
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectTrendingLanguage(lang) },
+                                label = {
+                                    Text(
+                                        text = lang,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                shape = CircleShape,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = palette.accent,
+                                    selectedLabelColor = palette.onAccent,
+                                    containerColor = MehfilSurfaceDark,
+                                    labelColor = MehfilTextSecondary
+                                ),
+                                border = null,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("trending_lang_chip_${lang.lowercase()}")
+                            )
+                        }
+                    }
+                    when {
+                        trendingLoading && trendingTracks.isEmpty() -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 18.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    color = palette.accent,
+                                    strokeWidth = 2.dp
+                                )
+                            }
+                        }
+                        trendingTracks.isNotEmpty() -> {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 20.dp)
+                            ) {
+                                trendingTracks.take(5).forEach { track ->
+                                    val isCurrent = playbackState.currentTrack?.id == track.id
+                                    EditorialTrackRow(
+                                        track = track,
+                                        isCurrent = isCurrent,
+                                        isPlaying = isCurrent && playbackState.isPlaying,
+                                        isBuffering = isCurrent && playbackState.isBuffering,
+                                        onRowClick = {
+                                            if (isCurrent) onTogglePlayPause() else onPlayTrack(track, trendingTracks)
+                                        },
+                                        onPlayPauseClick = {
+                                            if (isCurrent) onTogglePlayPause() else onPlayTrack(track, trendingTracks)
+                                        },
+                                        onPlayNext = { onPlayNext(track) },
+                                        onAddToPlaylist = { onAddToPlaylist(track) },
+                                        onAddToQueue = { onAddToQueue(track) },
+                                        isPinnedOffline = track.id in pinnedTrackIds,
+                                        onToggleOffline = { onToggleOffline(track) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 7. Quick Picks (uses freed space from moving full Recently Played off Home)
             val quickPicks = shelves.flatMap { shelf -> shelf.items.mapNotNull { it.track } }
                 .distinctBy { it.id }
@@ -635,6 +728,7 @@ fun HomeScreen(
                                     track = track,
                                     isCurrent = isCurrent,
                                     isPlaying = isCurrent && playbackState.isPlaying,
+                                    isBuffering = isCurrent && playbackState.isBuffering,
                                     onClick = {
                                         if (isCurrent) onTogglePlayPause() else onPlayTrack(track, quickPicks)
                                     },
@@ -653,7 +747,11 @@ fun HomeScreen(
                             track = track,
                             isCurrent = isCurrent,
                             isPlaying = isCurrent && playbackState.isPlaying,
+                            isBuffering = isCurrent && playbackState.isBuffering,
                             onRowClick = {
+                                if (isCurrent) onTogglePlayPause() else onPlayTrack(track, quickPicks)
+                            },
+                            onPlayPauseClick = {
                                 if (isCurrent) onTogglePlayPause() else onPlayTrack(track, quickPicks)
                             },
                             onPlayNext = { onPlayNext(track) },
@@ -991,7 +1089,9 @@ fun EditorialTrackRow(
     track: Track,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    isBuffering: Boolean = false,
     onRowClick: () -> Unit,
+    onPlayPauseClick: (() -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onAddToQueue: (() -> Unit)? = null,
@@ -1001,6 +1101,7 @@ fun EditorialTrackRow(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSongPalette.current
+    val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
     val hasMenu = onPlayNext != null || onAddToPlaylist != null || onAddToQueue != null ||
         onToggleOffline != null || onRemoveFromPlaylist != null
@@ -1082,20 +1183,36 @@ fun EditorialTrackRow(
                 }
             }
         }
-        Spacer(modifier = Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(if (isCurrent) palette.accent else Color(0xFF232635)),
-            contentAlignment = Alignment.Center
+        Spacer(modifier = Modifier.width(4.dp))
+        IconButton(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                (onPlayPauseClick ?: onRowClick)()
+            },
+            modifier = Modifier.testTag("track_play_pause_${track.id}")
         ) {
-            Icon(
-                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (isPlaying) "Pause ${track.title}" else "Play ${track.title}",
-                tint = if (isCurrent) palette.onAccent else MehfilTextPrimary,
-                modifier = Modifier.size(18.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(if (isCurrent) palette.accent else Color(0xFF232635)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isBuffering) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = if (isCurrent) palette.onAccent else palette.accent,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause ${track.title}" else "Play ${track.title}",
+                        tint = if (isCurrent) palette.onAccent else MehfilTextPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
         if (hasMenu) {
             Box {

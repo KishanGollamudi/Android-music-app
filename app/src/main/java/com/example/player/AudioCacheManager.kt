@@ -1,8 +1,8 @@
 package com.example.player
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
+import androidx.core.net.toUri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
@@ -113,9 +113,38 @@ class AudioCacheManager private constructor(context: Context, initialCapMb: Int)
 
     fun getCacheSizeMb(): Float = getCacheSizeBytes() / MB.toFloat()
 
+    /**
+     * Sums cached bytes for keys NOT in [pinnedIds], so users see reclaimable streaming cache.
+     */
+    fun getNonPinnedCacheSizeBytes(pinnedIds: Set<String>): Long = runCatching {
+        simpleCache.keys
+            .filter { it !in pinnedIds }
+            .sumOf { key ->
+                simpleCache.getCachedSpans(key).sumOf { span -> span.length.coerceAtLeast(0L) }
+            }
+    }.getOrDefault(0L)
+
     fun isTrackCached(trackId: String): Boolean = runCatching {
         simpleCache.getCachedSpans(trackId).isNotEmpty()
     }.getOrDefault(false)
+
+    /**
+     * Clears non-pinned streaming cache entries while preserving every track ID in [pinnedIds].
+     * Returns the approximate number of bytes freed.
+     */
+    suspend fun clearNonPinnedCache(pinnedIds: Set<String>): Long = withContext(Dispatchers.IO) {
+        val beforeBytes = getNonPinnedCacheSizeBytes(pinnedIds)
+        runCatching {
+            val removableKeys = simpleCache.keys.filter { it !in pinnedIds }
+            removableKeys.forEach { key ->
+                runCatching { simpleCache.removeResource(key) }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Error clearing non-pinned audio cache: ${err.message}")
+        }
+        val afterBytes = getNonPinnedCacheSizeBytes(pinnedIds)
+        (beforeBytes - afterBytes).coerceAtLeast(0L)
+    }
 
     suspend fun clearAll(): Unit = withContext(Dispatchers.IO) {
         runCatching {
@@ -138,7 +167,7 @@ class AudioCacheManager private constructor(context: Context, initialCapMb: Int)
     suspend fun pinTrack(trackId: String, streamUrl: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val dataSpec = DataSpec.Builder()
-                .setUri(Uri.parse(streamUrl))
+                .setUri(streamUrl.toUri())
                 .setKey(trackId)
                 .build()
             val cacheDataSource = buildCacheDataSourceFactory().createDataSource()
@@ -154,8 +183,20 @@ class AudioCacheManager private constructor(context: Context, initialCapMb: Int)
     companion object {
         private const val TAG = "NaadaPlayback"
         private const val CACHE_DIR_NAME = "naada_audio_cache"
+        private const val KB = 1024L
         private const val MB = 1024L * 1024L
+        private const val GB = 1024L * 1024L * 1024L
         private const val DEFAULT_CAP_MB = 512
+
+        fun formatCacheSizeLabel(bytes: Long): String {
+            val safe = bytes.coerceAtLeast(0L)
+            return when {
+                safe < KB -> "$safe B"
+                safe < MB -> "${safe / KB} KB"
+                safe < GB -> "${safe / MB} MB"
+                else -> String.format(java.util.Locale.US, "%.1f GB", safe / GB.toFloat())
+            }
+        }
 
         @Volatile
         private var INSTANCE: AudioCacheManager? = null

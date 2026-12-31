@@ -147,6 +147,12 @@ class OnDeviceStreamResolver(
         cache.remove(queryCacheKey(title, artist))
     }
 
+    fun isCached(title: String, artist: String, videoId: String? = null): Boolean {
+        val ytKey = videoId?.takeIf { it.isNotBlank() }?.let { "yt:$it" }
+        val qKey = queryCacheKey(title, artist)
+        return getValidCached(ytKey) != null || getValidCached(qKey) != null
+    }
+
     /**
      * Resolves the highest-bitrate ExoPlayer-compatible audio-only stream on [Dispatchers.IO].
      * Uses an in-memory cache with a 2-hour TTL for instant repeat playback.
@@ -438,12 +444,20 @@ class OnDeviceStreamResolver(
                         }
 
                         val items = tracksDeferred.await()
-                        val trackList = items
+                        val rawTrackList = items
                             .filterIsInstance<StreamInfoItem>()
                             .filter { it.url.isNotBlank() }
                             .filter { it.streamType != StreamType.LIVE_STREAM && it.streamType != StreamType.AUDIO_LIVE_STREAM }
                             .mapNotNull(::streamItemToTrack)
                             .distinctBy { it.id }
+
+                        val musicOnly = rawTrackList.filterNot {
+                            StreamMatchValidator.isNonMusicUpload(it.title, it.artist, it.durationMs)
+                        }
+                        val trackList = (if (musicOnly.isNotEmpty()) musicOnly else rawTrackList)
+                            .sortedByDescending {
+                                StreamMatchValidator.musicQualityScore(it.title, it.artist, it.durationMs)
+                            }
                             .take(limit)
 
                         val playlistCards = items

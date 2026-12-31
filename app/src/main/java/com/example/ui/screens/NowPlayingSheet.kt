@@ -1,11 +1,14 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -98,10 +101,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,7 +133,7 @@ import com.example.ui.theme.MehfilTextPrimary
 import com.example.ui.theme.MehfilTextSecondary
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun NowPlayingSheet(
     playbackState: PlaybackState,
@@ -160,6 +165,8 @@ fun NowPlayingSheet(
     val track = playbackState.currentTrack ?: return
     val palette = LocalSongPalette.current
     val haptic = LocalHapticFeedback.current
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
 
     var menuExpanded by remember { mutableStateOf(false) }
     var queueExpanded by remember { mutableStateOf(false) }
@@ -167,9 +174,15 @@ fun NowPlayingSheet(
     var showSleepTimerDialog by remember { mutableStateOf(false) }
 
     fun shareCurrentTrack() {
-        val shareText = "Listening to ${track.title} by ${track.artist} on Naada"
+        val shareLink = if (com.example.player.StreamMatchValidator.isYouTubeVideoId(track.id)) {
+            "https://youtu.be/${track.id}"
+        } else {
+            "https://mehfil-fm.onrender.com/?track=${track.id}"
+        }
+        val shareText = "Listening to \"${track.title}\" by ${track.artist} on Naada\n$shareLink"
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "${track.title} — ${track.artist}")
             putExtra(Intent.EXTRA_TEXT, shareText)
         }
         runCatching { context.startActivity(Intent.createChooser(intent, "Share Track")) }
@@ -987,11 +1000,22 @@ fun NowPlayingSheet(
                                                         if (isActive) palette.accent.copy(alpha = 0.12f)
                                                         else Color.Transparent
                                                     )
-                                                    .clickable {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        autoFollowPaused = false
-                                                        onSeek(line.timeMs)
-                                                    }
+                                                    .combinedClickable(
+                                                        onClick = {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            autoFollowPaused = false
+                                                            onSeek(line.timeMs)
+                                                        },
+                                                        onLongClick = {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            clipboardManager.setText(AnnotatedString(line.text))
+                                                            Toast.makeText(
+                                                                context,
+                                                                "Copied lyric line",
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        }
+                                                    )
                                                     .padding(horizontal = 12.dp, vertical = 8.dp)
                                             )
                                         }

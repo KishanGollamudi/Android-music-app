@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.media.audiofx.AudioEffect
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -16,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -125,7 +125,11 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
     val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
     val audioCacheCapMb by viewModel.audioCacheCapMb.collectAsStateWithLifecycle()
     val audioCacheSizeMb by viewModel.audioCacheSizeMb.collectAsStateWithLifecycle()
+    val audioCacheSizeLabel by viewModel.audioCacheSizeLabel.collectAsStateWithLifecycle()
     val pinnedTrackIds by viewModel.pinnedTrackIds.collectAsStateWithLifecycle()
+    val trendingLanguage by viewModel.trendingLanguage.collectAsStateWithLifecycle()
+    val trendingTracks by viewModel.trendingTracks.collectAsStateWithLifecycle()
+    val trendingLoading by viewModel.trendingLoading.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val updateBannerDismissed by viewModel.updateBannerDismissed.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
@@ -144,6 +148,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
     val playlistTargetTrack by viewModel.playlistTargetTrack.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val searchSuggestions by viewModel.searchSuggestions.collectAsStateWithLifecycle()
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
     val searchError by viewModel.searchError.collectAsStateWithLifecycle()
     val nativeOnlyFilter by viewModel.nativeOnlyFilter.collectAsStateWithLifecycle()
@@ -227,7 +232,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
             return
         }
         runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            val intent = Intent(Intent.ACTION_VIEW, url.toUri())
             context.startActivity(intent)
         }.onFailure {
             viewModel.showToast("Could not open browser")
@@ -373,6 +378,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                         bottomPadding = bottomPad,
                         onBack = { viewModel.closeDetail() },
                         onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                        onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
                         onToggleLike = { viewModel.toggleLike(it) },
                         onAddToQueue = { viewModel.playbackController.addToQueue(it) },
                         onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
@@ -411,6 +417,10 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 showStarterFallback = showStarterFallback,
                                 displayName = greetingName,
                                 bottomPadding = bottomPad,
+                                trendingLanguage = trendingLanguage,
+                                trendingTracks = trendingTracks,
+                                trendingLoading = trendingLoading,
+                                onSelectTrendingLanguage = { viewModel.selectTrendingLanguage(it) },
                                 onToggleViewMode = { viewModel.toggleViewMode() },
                                 onRefresh = { viewModel.loadHome(forceRefresh = true) },
                                 onOpenSearch = {
@@ -449,6 +459,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 query = searchQuery,
                                 results = searchResults,
                                 recentSearches = recentSearches,
+                                suggestions = searchSuggestions,
                                 isSearching = isSearching,
                                 errorMessage = searchError,
                                 playbackState = playbackState,
@@ -465,6 +476,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                     viewModel.recordActiveSearchIfNeeded()
                                     viewModel.playTrack(track, list)
                                 },
+                                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
                                 onToggleLike = { viewModel.toggleLike(it) },
                                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
                                 onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
@@ -490,6 +502,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 onToggleViewMode = { viewModel.toggleViewMode() },
                                 onOpenRecentlyPlayed = { viewModel.setRecentlyPlayedVisible(true) },
                                 onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
                                 onToggleLike = { viewModel.toggleLike(it) },
                                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
                                 onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
@@ -524,6 +537,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                 activeTheme = activeTheme,
                 audioCacheSizeMb = audioCacheSizeMb,
                 audioCacheCapMb = audioCacheCapMb,
+                audioCacheSizeLabel = audioCacheSizeLabel,
                 updateState = updateState,
                 onUpdateProfile = { name, genres -> viewModel.updateLocalProfile(name, genres) },
                 onExportBackup = { exportBackupLauncher.launch("naada_backup.json") },

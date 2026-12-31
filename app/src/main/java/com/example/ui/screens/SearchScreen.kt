@@ -97,6 +97,7 @@ fun SearchScreen(
     query: String,
     results: SearchResults,
     recentSearches: List<String>,
+    suggestions: List<String> = emptyList(),
     isSearching: Boolean,
     errorMessage: String?,
     playbackState: PlaybackState,
@@ -109,6 +110,7 @@ fun SearchScreen(
     onSubmitSearch: (String) -> Unit,
     onDeleteRecentSearch: (String) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onTogglePlayPause: () -> Unit = {},
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit = {},
@@ -193,6 +195,41 @@ fun SearchScreen(
                 .padding(horizontal = 20.dp)
                 .testTag("search_input")
         )
+
+        if (query.isNotBlank() && suggestions.isNotEmpty() && selectedFilter != "Moods") {
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("search_suggestions_row")
+            ) {
+                items(suggestions, key = { "sug_$it" }) { suggestion ->
+                    AssistChip(
+                        onClick = { onSubmitSearch(suggestion) },
+                        label = {
+                            Text(
+                                text = suggestion,
+                                color = MehfilTextPrimary,
+                                maxLines = 1
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = palette.accentSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = palette.surfaceTint.copy(alpha = 0.65f)
+                        ),
+                        border = null,
+                        modifier = Modifier.height(48.dp)
+                    )
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -603,7 +640,13 @@ fun SearchScreen(
                         track = track,
                         isCurrent = isCurrent,
                         isPlaying = isCurrent && playbackState.isPlaying,
-                        onRowClick = { onPlayTrack(track, visibleTracks) },
+                        isBuffering = isCurrent && playbackState.isBuffering,
+                        onRowClick = {
+                            if (isCurrent) onTogglePlayPause() else onPlayTrack(track, visibleTracks)
+                        },
+                        onPlayPauseClick = {
+                            if (isCurrent) onTogglePlayPause() else onPlayTrack(track, visibleTracks)
+                        },
                         onPlayNext = { onPlayNext(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
                         onAddToQueue = { onAddToQueue(track) },

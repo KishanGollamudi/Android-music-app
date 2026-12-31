@@ -676,6 +676,9 @@ class NaadaRepository(
     suspend fun setTrackPinned(trackId: String, pinned: Boolean) = sessionStore.setTrackPinned(trackId, pinned)
     suspend fun clearPinnedTracks() = sessionStore.clearPinnedTracks()
 
+    val trendingLanguageFlow: Flow<String> = sessionStore.trendingLanguageFlow
+    suspend fun setTrendingLanguage(language: String) = sessionStore.saveTrendingLanguage(language)
+
     suspend fun exportBackupJson(): String {
         val profile = sessionStore.getLocalProfile()
         val theme = themeFlow.first()

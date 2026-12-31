@@ -23,6 +23,8 @@ import com.example.data.model.UpdateCheckState
 import com.example.data.model.UserPlaylist
 import com.example.data.model.UserSession
 import com.example.data.remote.NaadaApiException
+import com.example.player.AudioCacheManager
+import com.example.player.StreamMatchValidator
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.SongPalette
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +75,9 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
     val pinnedTrackIds: StateFlow<Set<String>> = repository.pinnedTrackIdsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
+    val trendingLanguage: StateFlow<String> = repository.trendingLanguageFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "All")
+
     val activeTheme: StateFlow<AccentPreset> = repository.themeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccentPreset.DYNAMIC)
 
@@ -109,6 +114,21 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _audioCacheSizeMb = MutableStateFlow(0f)
     val audioCacheSizeMb: StateFlow<Float> = _audioCacheSizeMb.asStateFlow()
+
+    private val _audioCacheSizeLabel = MutableStateFlow("0 B")
+    val audioCacheSizeLabel: StateFlow<String> = _audioCacheSizeLabel.asStateFlow()
+
+    private val _trendingTracks = MutableStateFlow<List<Track>>(emptyList())
+    val trendingTracks: StateFlow<List<Track>> = _trendingTracks.asStateFlow()
+
+    private val _trendingLoading = MutableStateFlow(false)
+    val trendingLoading: StateFlow<Boolean> = _trendingLoading.asStateFlow()
+
+    private val _searchSuggestions = MutableStateFlow<List<String>>(emptyList())
+    val searchSuggestions: StateFlow<List<String>> = _searchSuggestions.asStateFlow()
+
+    private val trendingLanguageCache = mutableMapOf<String, List<Track>>()
+    private var trendingJob: Job? = null
 
     private val _updateState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
     val updateState: StateFlow<UpdateCheckState> = _updateState.asStateFlow()
@@ -197,6 +217,7 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
         bootstrap()
         observeDynamicPalette()
         observeSearchQuery()
+        observeSearchSuggestions()
     }
 
     private fun observeUnauthorizedEvents() {
@@ -240,6 +261,7 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
             // Refresh live cache usage and run a silent GitHub Releases update check once per launch.
             refreshAudioCacheSize()
+            launch { loadTrendingForLanguage(trendingLanguage.value, forceRefresh = false) }
             launch { checkForUpdates(manual = false) }
 
             val elapsed = System.currentTimeMillis() - startMs
@@ -281,13 +303,14 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun searchByTag(tag: String, asGenre: Boolean = false) {
         _showRecentlyPlayed.value = false
+        val targetQuery = if (asGenre) StreamMatchValidator.formatChipQuery(tag) else tag
         if (asGenre) {
             _selectedGenre.value = tag
         } else {
             _selectedGenre.value = null
         }
         selectTab(NavTab.SEARCH)
-        submitSearch(tag, saveToHistory = true)
+        submitSearch(targetQuery, saveToHistory = true)
     }
 
     fun openDiscoverMoods(initialGenre: String? = null) {
@@ -299,13 +322,14 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
             lastExecutedQuery = ""
             searchJob?.cancel()
             _searchResults.value = SearchResults()
+            _searchSuggestions.value = emptyList()
             _searchError.value = null
             _isSearching.value = false
         }
         _discoverFocusSignal.value = _discoverFocusSignal.value + 1
         selectTab(NavTab.SEARCH)
         if (!initialGenre.isNullOrBlank()) {
-            submitSearch(initialGenre, saveToHistory = true)
+            submitSearch(StreamMatchValidator.formatChipQuery(initialGenre), saveToHistory = true)
         }
     }
 
@@ -316,11 +340,52 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
             lastExecutedQuery = ""
             searchJob?.cancel()
             _searchResults.value = SearchResults()
+            _searchSuggestions.value = emptyList()
             _searchError.value = null
             _isSearching.value = false
             _discoverFocusSignal.value = _discoverFocusSignal.value + 1
         } else {
-            submitSearch(genre, saveToHistory = true)
+            submitSearch(StreamMatchValidator.formatChipQuery(genre), saveToHistory = true)
+        }
+    }
+
+    fun selectTrendingLanguage(language: String) {
+        val cleaned = language.trim().ifBlank { "All" }
+        viewModelScope.launch { repository.setTrendingLanguage(cleaned) }
+        loadTrendingForLanguage(cleaned, forceRefresh = false)
+    }
+
+    private fun loadTrendingForLanguage(language: String, forceRefresh: Boolean) {
+        val key = language.trim().ifBlank { "All" }
+        val cached = trendingLanguageCache[key]
+        if (!forceRefresh && !cached.isNullOrEmpty()) {
+            _trendingTracks.value = cached
+            _trendingLoading.value = false
+            return
+        }
+        trendingJob?.cancel()
+        trendingJob = viewModelScope.launch {
+            _trendingLoading.value = true
+            val query = if (key.equals("All", ignoreCase = true)) {
+                "Trending hit songs"
+            } else {
+                StreamMatchValidator.formatChipQuery(key)
+            }
+            repository.search(query, saveToHistory = false)
+                .onSuccess { res ->
+                    val filtered = res.tracks
+                        .filterNot { StreamMatchValidator.isNonMusicUpload(it.title, it.artist, it.durationMs) }
+                        .ifEmpty { res.tracks }
+                        .sortedByDescending {
+                            StreamMatchValidator.musicQualityScore(it.title, it.artist, it.durationMs)
+                        }
+                        .take(10)
+                    if (filtered.isNotEmpty()) {
+                        trendingLanguageCache[key] = filtered
+                        _trendingTracks.value = filtered
+                    }
+                }
+            _trendingLoading.value = false
         }
     }
 
@@ -422,12 +487,44 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    @OptIn(FlowPreview::class)
+    private fun observeSearchSuggestions() {
+        viewModelScope.launch {
+            _searchQuery
+                .map { it.trim() }
+                .debounce(180L)
+                .distinctUntilChanged()
+                .collect { trimmed ->
+                    if (trimmed.length < 2) {
+                        _searchSuggestions.value = emptyList()
+                        return@collect
+                    }
+                    val pool = linkedSetOf<String>()
+                    recentSearches.value.forEach { if (it.contains(trimmed, ignoreCase = true)) pool.add(it) }
+                    val localTracks = likedTracks.value + recentTracks.value +
+                        userPlaylists.value.flatMap { it.tracks } +
+                        _homeShelves.value.flatMap { shelf -> shelf.items.mapNotNull { it.track } }
+                    localTracks.forEach { tr ->
+                        if (tr.title.contains(trimmed, ignoreCase = true)) pool.add(tr.title)
+                        if (tr.artist.contains(trimmed, ignoreCase = true)) pool.add(tr.artist)
+                    }
+                    pool.add("$trimmed songs")
+                    pool.add("$trimmed album")
+                    pool.add("$trimmed hit songs")
+                    _searchSuggestions.value = pool
+                        .filterNot { it.equals(trimmed, ignoreCase = true) }
+                        .take(5)
+                }
+        }
+    }
+
     fun onSearchQueryChange(newQuery: String) {
         _searchQuery.value = newQuery
         if (newQuery.isBlank()) {
             lastExecutedQuery = ""
             searchJob?.cancel()
             _searchResults.value = SearchResults()
+            _searchSuggestions.value = emptyList()
             _searchError.value = null
             _isSearching.value = false
             _selectedGenre.value = null
@@ -436,6 +533,7 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun submitSearch(query: String, saveToHistory: Boolean = true) {
         _searchQuery.value = query
+        _searchSuggestions.value = emptyList()
         val trimmed = query.trim()
         searchJob?.cancel()
         if (trimmed.isBlank()) {
@@ -459,9 +557,13 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
         repository.search(query, saveToHistory = saveToHistory)
             .onSuccess { results ->
                 // Stable sort places JioSaavn Native tracks first while preserving relevance order.
-                _searchResults.value = results.copy(
-                    tracks = results.tracks.sortedByDescending { it.isNativeStream }
-                )
+                val sortedTracks = results.tracks
+                    .sortedByDescending {
+                        (if (it.isNativeStream) 1000 else 0) +
+                            StreamMatchValidator.musicQualityScore(it.title, it.artist, it.durationMs)
+                    }
+                _searchResults.value = results.copy(tracks = sortedTracks)
+                playbackController.prefetchTopSearchResults(sortedTracks, limit = 3)
             }
             .onFailure { error ->
                 val rawMessage = error.message.orEmpty()
@@ -684,10 +786,11 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
     fun clearLocalCache() {
         viewModelScope.launch {
             repository.clearLocalCache()
-            audioCacheManager.clearAll()
-            repository.clearPinnedTracks()
+            val freedBytes = audioCacheManager.clearNonPinnedCache(pinnedTrackIds.value)
             refreshAudioCacheSize()
-            _toastMessage.tryEmit("Cache cleared")
+            val freedLabel = AudioCacheManager.formatCacheSizeLabel(freedBytes)
+            val offlineSuffix = if (pinnedTrackIds.value.isNotEmpty()) " (offline songs kept)" else ""
+            _toastMessage.tryEmit("Cleared $freedLabel cached audio$offlineSuffix")
         }
     }
 
@@ -740,8 +843,9 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAudioCacheSize() {
         viewModelScope.launch(Dispatchers.IO) {
-            val sizeMb = audioCacheManager.getCacheSizeMb()
-            _audioCacheSizeMb.value = sizeMb
+            val nonPinnedBytes = audioCacheManager.getNonPinnedCacheSizeBytes(pinnedTrackIds.value)
+            _audioCacheSizeMb.value = nonPinnedBytes / (1024f * 1024f)
+            _audioCacheSizeLabel.value = AudioCacheManager.formatCacheSizeLabel(nonPinnedBytes)
         }
     }
 
@@ -773,8 +877,12 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
     fun importBackupJson(rawJson: String) {
         viewModelScope.launch {
             repository.importBackupJson(rawJson)
-                .onSuccess {
-                    _toastMessage.tryEmit("Backup restored successfully")
+                .onSuccess { payload ->
+                    val plCount = payload.playlists.size
+                    val likeCount = payload.likedTracks.size
+                    val plWord = if (plCount == 1) "playlist" else "playlists"
+                    val likeWord = if (likeCount == 1) "liked song" else "liked songs"
+                    _toastMessage.tryEmit("Restored $plCount $plWord & $likeCount $likeWord")
                 }
                 .onFailure { err ->
                     _toastMessage.tryEmit(err.message ?: "Invalid backup file")

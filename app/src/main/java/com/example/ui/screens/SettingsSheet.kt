@@ -99,6 +99,7 @@ fun SettingsSheet(
     activeTheme: AccentPreset,
     audioCacheSizeMb: Float,
     audioCacheCapMb: Int,
+    audioCacheSizeLabel: String? = null,
     updateState: UpdateCheckState,
     onUpdateProfile: (displayName: String, favoriteGenres: List<String>) -> Unit,
     onExportBackup: () -> Unit,
@@ -119,7 +120,8 @@ fun SettingsSheet(
     val resolvedName = profile.displayName.ifBlank {
         session.displayName.ifBlank { session.username.ifBlank { "Listener" } }
     }
-    val cacheSizeLabel = String.format(Locale.US, "%.1f MB", audioCacheSizeMb)
+    val cacheSizeLabel = audioCacheSizeLabel?.takeIf { it.isNotBlank() }
+        ?: String.format(Locale.US, "%.1f MB", audioCacheSizeMb)
     val listeningMinutes = (stats.totalListeningMs / 60_000L).toInt()
     val listeningLabel = if (listeningMinutes >= 60) {
         "${listeningMinutes / 60}h ${listeningMinutes % 60}m"
@@ -355,19 +357,19 @@ fun SettingsSheet(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Offline Audio Cache",
+                            text = "Storage & Cache",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MehfilTextPrimary,
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = cacheSizeLabel,
+                            text = "$cacheSizeLabel cached",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = palette.accentSecondary
                         )
                     }
                     Text(
-                        text = "Maximum cache size",
+                        text = "Maximum cache size • Offline pinned songs stay saved when clearing cache",
                         style = MaterialTheme.typography.bodySmall,
                         color = MehfilTextSecondary
                     )
@@ -411,7 +413,7 @@ fun SettingsSheet(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Clear Cache ($cacheSizeLabel)", color = MehfilTextPrimary)
+                        Text("Clear Audio Cache ($cacheSizeLabel)", color = MehfilTextPrimary)
                     }
                 }
             }

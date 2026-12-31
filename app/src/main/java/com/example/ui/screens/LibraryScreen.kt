@@ -75,7 +75,7 @@ import com.example.ui.theme.MehfilTextMuted
 import com.example.ui.theme.MehfilTextPrimary
 import com.example.ui.theme.MehfilTextSecondary
 
-private val libraryChips = listOf("Liked", "Playlists", "Recent")
+private val libraryChips = listOf("Liked", "Playlists", "Offline", "Recent")
 
 @Composable
 fun LibraryScreen(
@@ -89,6 +89,7 @@ fun LibraryScreen(
     onToggleViewMode: () -> Unit = {},
     onOpenRecentlyPlayed: () -> Unit = {},
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onTogglePlayPause: () -> Unit = {},
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
@@ -109,6 +110,13 @@ fun LibraryScreen(
     var renamingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
     var deletingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
 
+    val offlineTracks = remember(likedTracks, recentTracks, playlists, pinnedTrackIds) {
+        if (pinnedTrackIds.isEmpty()) emptyList()
+        else (likedTracks + recentTracks + playlists.flatMap { it.tracks })
+            .distinctBy { it.id }
+            .filter { it.id in pinnedTrackIds }
+    }
+
     val openPlaylist = remember(playlists, openPlaylistId) {
         openPlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
     }
@@ -126,6 +134,7 @@ fun LibraryScreen(
             bottomPadding = bottomPadding,
             onBack = { openPlaylistId = null },
             onPlayTrack = onPlayTrack,
+            onTogglePlayPause = onTogglePlayPause,
             onAddToQueue = onAddToQueue,
             onAddToPlaylist = onAddToPlaylist,
             onPlayNext = onPlayNext,
@@ -139,6 +148,7 @@ fun LibraryScreen(
     } else {
         val activeList = when (selectedChip) {
             "Liked" -> likedTracks
+            "Offline" -> offlineTracks
             else -> recentTracks
         }
 
@@ -359,7 +369,11 @@ fun LibraryScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = if (selectedChip == "Liked") "Saved & Liked" else "Recently Played",
+                                text = when (selectedChip) {
+                                    "Liked" -> "Saved & Liked"
+                                    "Offline" -> "Offline Songs"
+                                    else -> "Recently Played"
+                                },
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = MehfilTextPrimary
                             )
@@ -395,14 +409,15 @@ fun LibraryScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 28.dp, vertical = 48.dp),
+                                    .padding(horizontal = 28.dp, vertical = 48.dp)
+                                    .testTag("library_empty_state_${selectedChip.lowercase()}"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (selectedChip == "Liked") {
-                                        "Heart any track while listening to save it here."
-                                    } else {
-                                        "Your recently played songs will appear right here."
+                                    text = when (selectedChip) {
+                                        "Liked" -> "Heart any track while listening to save it here."
+                                        "Offline" -> "No offline songs yet. Pin any song from its menu to listen offline."
+                                        else -> "Your recently played songs will appear right here."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MehfilTextMuted,
@@ -426,7 +441,10 @@ fun LibraryScreen(
                                         track = track,
                                         isCurrent = isCurrent,
                                         isPlaying = isCurrent && playbackState.isPlaying,
-                                        onClick = { onPlayTrack(track, activeList) },
+                                        isBuffering = isCurrent && playbackState.isBuffering,
+                                        onClick = {
+                                            if (isCurrent) onTogglePlayPause() else onPlayTrack(track, activeList)
+                                        },
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -442,7 +460,13 @@ fun LibraryScreen(
                                 track = track,
                                 isCurrent = isCurrent,
                                 isPlaying = isCurrent && playbackState.isPlaying,
-                                onRowClick = { onPlayTrack(track, activeList) },
+                                isBuffering = isCurrent && playbackState.isBuffering,
+                                onRowClick = {
+                                    if (isCurrent) onTogglePlayPause() else onPlayTrack(track, activeList)
+                                },
+                                onPlayPauseClick = {
+                                    if (isCurrent) onTogglePlayPause() else onPlayTrack(track, activeList)
+                                },
                                 onPlayNext = { onPlayNext(track) },
                                 onAddToPlaylist = { onAddToPlaylist(track) },
                                 onAddToQueue = { onAddToQueue(track) },
@@ -504,6 +528,7 @@ private fun UserPlaylistDetailView(
     bottomPadding: PaddingValues,
     onBack: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onTogglePlayPause: () -> Unit = {},
     onAddToQueue: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onPlayNext: (Track) -> Unit,
@@ -700,7 +725,13 @@ private fun UserPlaylistDetailView(
                         track = track,
                         isCurrent = isCurrent,
                         isPlaying = isCurrent && playbackState.isPlaying,
-                        onRowClick = { onPlayTrack(track, playlist.tracks) },
+                        isBuffering = isCurrent && playbackState.isBuffering,
+                        onRowClick = {
+                            if (isCurrent) onTogglePlayPause() else onPlayTrack(track, playlist.tracks)
+                        },
+                        onPlayPauseClick = {
+                            if (isCurrent) onTogglePlayPause() else onPlayTrack(track, playlist.tracks)
+                        },
                         onPlayNext = { onPlayNext(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
                         onAddToQueue = { onAddToQueue(track) },

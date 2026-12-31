@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -237,6 +240,7 @@ fun RecentlyPlayedScreen(
                                     track = track,
                                     isCurrent = isCurrent,
                                     isPlaying = isCurrent && playbackState.isPlaying,
+                                    isBuffering = isCurrent && playbackState.isBuffering,
                                     onClick = {
                                         if (isCurrent) onTogglePlayPause() else onPlayTrack(track, recentTracks)
                                     },
@@ -255,7 +259,11 @@ fun RecentlyPlayedScreen(
                             track = track,
                             isCurrent = isCurrent,
                             isPlaying = isCurrent && playbackState.isPlaying,
+                            isBuffering = isCurrent && playbackState.isBuffering,
                             onRowClick = {
+                                if (isCurrent) onTogglePlayPause() else onPlayTrack(track, recentTracks)
+                            },
+                            onPlayPauseClick = {
                                 if (isCurrent) onTogglePlayPause() else onPlayTrack(track, recentTracks)
                             },
                             onPlayNext = { onPlayNext(track) },
@@ -306,10 +314,12 @@ fun TrackGridCard(
     track: Track,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    isBuffering: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSongPalette.current
+    val haptic = LocalHapticFeedback.current
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
@@ -322,7 +332,10 @@ fun TrackGridCard(
                 color = if (isCurrent) palette.accent.copy(alpha = 0.6f) else MehfilHairlineBorder,
                 shape = RoundedCornerShape(18.dp)
             )
-            .clickable(onClick = onClick)
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(10.dp)
             .testTag("grid_track_${track.id}")
     ) {
@@ -347,12 +360,20 @@ fun TrackGridCard(
                     .background(palette.accent.copy(alpha = 0.94f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause ${track.title}" else "Play ${track.title}",
-                    tint = palette.onAccent,
-                    modifier = Modifier.size(18.dp)
-                )
+                if (isBuffering) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = palette.onAccent,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause ${track.title}" else "Play ${track.title}",
+                        tint = palette.onAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
         Spacer(modifier = Modifier.height(8.dp))

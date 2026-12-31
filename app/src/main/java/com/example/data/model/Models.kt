@@ -166,6 +166,7 @@ data class PlaybackState(
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
+    val isReconnecting: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val volume: Float = 1f,
@@ -176,7 +177,9 @@ data class PlaybackState(
     val activeYouTubeVideoId: String? = null,
     val lyrics: String? = null,
     val syncedLyrics: List<LyricLine> = emptyList(),
+    val isInstrumentalLyrics: Boolean = false,
     val isLoadingLyrics: Boolean = false,
+    val lyricsError: String? = null,
     val sleepTimerOption: SleepTimerOption = SleepTimerOption.OFF,
     val sleepTimerRemainingMs: Long = 0L,
     val errorMessage: String? = null

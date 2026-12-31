@@ -146,9 +146,9 @@ jobs:
           - **Unified Media3 ExoPlayer**: Plays both Indian (**JioSaavn Native**) and International tracks directly without YouTube WebView embed blocks.
           - **On-Device Audio Extraction**: Uses **NewPipeExtractor** with an OkHttp Downloader bridge, 2-hour stream URL cache, retry/refresh logic, and background next-track prefetching.
           - **Faster Song Fetching**: Shared OkHttpClient connection pool, search caching, and tuned ExoPlayer startup buffering.
-          - **Synced Running Lyrics**: Time-synced LRC lyrics from **LRCLib** with auto-scroll and tap-to-seek in the Lyrics tab.
+          - **Synced Running Lyrics**: Time-synced LRC lyrics from **LRCLib** with auto-scroll, tap-to-seek, plain/instrumental handling, and manual search.
           - **Persistent Playlists & Likes**: Create, manage, and add songs to playlists saved across restarts and reboots.
-          - **Verified Build**: Passed \`testDebugUnitTest\`, \`lintDebug\`, and APK DEX verification before publishing.
+          - **Verified Build**: Passed \`lintDebug\` and APK DEX verification on \`main\` (\`testDebugUnitTest\` runs on the \`test\` branch).
 
           ### License
           Released under the [MIT License](LICENSE).

@@ -79,6 +79,7 @@ class NaadaPlaybackController(
     private val prefetchedNativeStreams = ConcurrentHashMap<String, CachedDirectUrl>()
     private var activeStreamSource: String = SOURCE_NONE
     private var activeVideoId: String? = null
+    private var lastKnownPositionMs: Long = 0L
     private val refreshedOnErrorIds = mutableSetOf<String>()
 
     @Volatile
@@ -93,7 +94,13 @@ class NaadaPlaybackController(
 
     private val exoListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _state.update { it.copy(isPlaying = isPlaying, isBuffering = false) }
+            _state.update {
+                it.copy(
+                    isPlaying = isPlaying,
+                    isBuffering = if (isPlaying) false else it.isBuffering,
+                    isReconnecting = if (isPlaying) false else it.isReconnecting
+                )
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -108,6 +115,7 @@ class NaadaPlaybackController(
                     _state.update {
                         it.copy(
                             isBuffering = false,
+                            isReconnecting = false,
                             durationMs = dur,
                             isPlaying = mediaController?.isPlaying == true,
                             errorMessage = null
@@ -120,7 +128,7 @@ class NaadaPlaybackController(
                         Log.d(TAG, "Sleep timer END_OF_TRACK reached — pausing playback")
                         clearSleepTimer()
                         mediaController?.pause()
-                        _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                        _state.update { it.copy(isPlaying = false, isBuffering = false, isReconnecting = false) }
                         _events.tryEmit(PlaybackUiEvent.Message("Sleep timer paused playback"))
                     } else {
                         Log.d(TAG, "ExoPlayer STATE_ENDED track='${_state.value.currentTrack?.title}' — advancing queue")
@@ -135,33 +143,86 @@ class NaadaPlaybackController(
 
         override fun onPlayerError(error: PlaybackException) {
             val currentTrack = _state.value.currentTrack
+            val resumePosMs = (mediaController?.currentPosition ?: 0L)
+                .takeIf { it > 0L }
+                ?: lastKnownPositionMs.coerceAtLeast(_state.value.positionMs)
             Log.e(
                 TAG,
-                "ExoPlayer error source=$activeStreamSource track='${currentTrack?.title}' code=${error.errorCodeName} msg=${error.message}",
+                "ExoPlayer error source=$activeStreamSource track='${currentTrack?.title}' posMs=$resumePosMs code=${error.errorCodeName} msg=${error.message}",
                 error
             )
 
-            // If a cached NewPipe URL expired (e.g., 403), force-refresh once before surfacing an error.
-            if (
-                currentTrack != null &&
-                activeStreamSource == SOURCE_ON_DEVICE_NEWPIPE &&
-                refreshedOnErrorIds.add(currentTrack.id)
-            ) {
-                Log.d(TAG, "Retrying expired ON_DEVICE_NEWPIPE URL for '${currentTrack.title}'")
-                _state.update { it.copy(isPlaying = false, isBuffering = true, errorMessage = null) }
+            val isRecoverableStreamError = currentTrack != null &&
+                refreshedOnErrorIds.add(currentTrack.id) &&
+                (
+                    isHttpExpiredOrStreamError(error) ||
+                        activeStreamSource == SOURCE_ON_DEVICE_NEWPIPE ||
+                        activeStreamSource == SOURCE_NATIVE_SAAVN
+                    )
+
+            if (isRecoverableStreamError && currentTrack != null) {
+                val previousSource = activeStreamSource
+                val retryVideoId = activeVideoId ?: knownYouTubeVideoId(currentTrack)
+                Log.d(
+                    TAG,
+                    "Mid-playback recovery: source=$previousSource track='${currentTrack.title}' resuming at ${resumePosMs}ms"
+                )
+                prefetchedNativeStreams.remove(currentTrack.id)
+                streamResolver.invalidate(currentTrack.title, currentTrack.artist, retryVideoId)
+                _state.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = true,
+                        isReconnecting = true,
+                        errorMessage = null
+                    )
+                }
+                _events.tryEmit(PlaybackUiEvent.Message("Reconnecting stream…"))
                 resolveJob?.cancel()
                 resolveJob = scope.launch {
+                    val startedAtMs = System.currentTimeMillis()
+                    if (previousSource == SOURCE_NATIVE_SAAVN && retryVideoId == null) {
+                        val freshBackend = repository.resolveStream(currentTrack.id).getOrNull()
+                        if (_state.value.currentTrack?.id != currentTrack.id) return@launch
+                        if (freshBackend is StreamResolution.DirectAudio) {
+                            prefetchedNativeStreams[currentTrack.id] =
+                                CachedDirectUrl(freshBackend.url, System.currentTimeMillis())
+                            playViaExoPlayer(
+                                track = currentTrack,
+                                audioUrl = freshBackend.url,
+                                sourceTag = SOURCE_NATIVE_SAAVN,
+                                videoId = null,
+                                startPositionMs = resumePosMs
+                            )
+                            return@launch
+                        }
+                    }
+
                     val refreshed = streamResolver.resolve(
                         title = currentTrack.title,
                         artist = currentTrack.artist,
-                        videoId = activeVideoId,
+                        videoId = retryVideoId,
                         targetDurationMs = currentTrack.durationMs,
                         forceRefresh = true
                     )
                     if (_state.value.currentTrack?.id != currentTrack.id) return@launch
                     refreshed.onSuccess { stream ->
-                        playViaExoPlayer(currentTrack, stream.url, SOURCE_ON_DEVICE_NEWPIPE, activeVideoId)
+                        youtubeBotBlockedUntilMs = 0L
+                        Log.d(
+                            TAG,
+                            "RECOVERED source=$SOURCE_ON_DEVICE_NEWPIPE track='${currentTrack.title}' resumeMs=$resumePosMs elapsedMs=${System.currentTimeMillis() - startedAtMs}"
+                        )
+                        playViaExoPlayer(
+                            track = currentTrack,
+                            audioUrl = stream.url,
+                            sourceTag = SOURCE_ON_DEVICE_NEWPIPE,
+                            videoId = retryVideoId,
+                            startPositionMs = resumePosMs
+                        )
                     }.onFailure { err ->
+                        if (OnDeviceStreamResolver.isBotBlockedError(err)) {
+                            markYoutubeBotBlocked()
+                        }
                         showPlaybackFailure("Could not resolve audio stream for this track", err)
                     }
                 }
@@ -170,6 +231,31 @@ class NaadaPlaybackController(
 
             showPlaybackFailure("Could not resolve audio stream for this track", error)
         }
+    }
+
+    private fun knownYouTubeVideoId(track: Track): String? {
+        val id = track.id.trim()
+        if (id.isBlank()) return null
+        if (track.source.equals("youtube", ignoreCase = true) && !id.startsWith("deezer__")) {
+            return id
+        }
+        return if (StreamMatchValidator.isYouTubeVideoId(id)) id else null
+    }
+
+    private fun isHttpExpiredOrStreamError(error: PlaybackException): Boolean {
+        val msg = buildString {
+            append(error.message.orEmpty())
+            append(' ')
+            append(error.cause?.message.orEmpty())
+            append(' ')
+            append(error.errorCodeName)
+        }.lowercase()
+        return msg.contains("403") ||
+            msg.contains("410") ||
+            msg.contains("bad_http_status") ||
+            msg.contains("response code") ||
+            msg.contains("io_") ||
+            msg.contains("source")
     }
 
     init {
@@ -230,6 +316,7 @@ class NaadaPlaybackController(
                 val controller = mediaController
                 if (controller != null && current.activeEngine == ActiveEngine.EXOPLAYER) {
                     val pos = controller.currentPosition.coerceAtLeast(0L)
+                    if (pos > 0L) lastKnownPositionMs = pos
                     val dur = controller.duration.takeIf { it > 0L } ?: current.durationMs
                     if (pos != current.positionMs || dur != current.durationMs) {
                         _state.update { it.copy(positionMs = pos, durationMs = dur) }
@@ -264,6 +351,7 @@ class NaadaPlaybackController(
         stopExoPlayerInternal()
         activeStreamSource = SOURCE_NONE
         activeVideoId = null
+        lastKnownPositionMs = 0L
 
         val updatedQueue = if (!newQueue.isNullOrEmpty()) newQueue else {
             val existing = _state.value.queue
@@ -278,6 +366,7 @@ class NaadaPlaybackController(
                 currentIndex = idx,
                 isPlaying = false,
                 isBuffering = true,
+                isReconnecting = false,
                 positionMs = 0L,
                 durationMs = track.durationMs,
                 activeEngine = ActiveEngine.NONE,
@@ -285,7 +374,9 @@ class NaadaPlaybackController(
                 activeYouTubeVideoId = null,
                 lyrics = track.lyrics,
                 syncedLyrics = emptyList(),
+                isInstrumentalLyrics = false,
                 isLoadingLyrics = true,
+                lyricsError = null,
                 errorMessage = null
             )
         }
@@ -302,20 +393,9 @@ class NaadaPlaybackController(
         }
 
         // Fetch time-synced LRCLib lyrics (with backend plain fallback) in parallel without blocking audio.
-        lyricsJob = scope.launch {
-            val payload = repository.fetchLyricsBundle(track)
-            if (_state.value.currentTrack?.id == track.id) {
-                _state.update {
-                    it.copy(
-                        lyrics = payload.plainLyrics ?: it.lyrics,
-                        syncedLyrics = payload.syncedLines,
-                        isLoadingLyrics = false
-                    )
-                }
-            }
-        }
+        loadLyricsForTrack(track, forceRefresh = false)
 
-        // 3. Resolve stream: Offline cache -> Prefetched JioSaavn 302 -> /stream -> NewPipeExtractor.
+        // 3. Resolve stream: Offline cache -> Known YouTube videoId -> Prefetched JioSaavn 302 -> /stream -> NewPipeExtractor.
         resolveJob = scope.launch {
             val startedAtMs = System.currentTimeMillis()
             try {
@@ -324,6 +404,15 @@ class NaadaPlaybackController(
                     val cachedRef = prefetchedNativeStreams[track.id]?.url ?: "https://offline.naada.local/${track.id}"
                     Log.d(TAG, "source=OFFLINE_CACHE track='${track.title}' resolveMs=0")
                     playViaExoPlayer(track, cachedRef, SOURCE_OFFLINE_CACHE, null)
+                    return@launch
+                }
+
+                // If the track already carries a known YouTube videoId, resolve it directly via NewPipeExtractor
+                // without running strict NATIVE_SAAVN rejection or requiring a label/channel match.
+                val directVideoId = knownYouTubeVideoId(track)
+                if (directVideoId != null) {
+                    Log.d(TAG, "Direct videoId=$directVideoId detected for '${track.title}' — resolving via NewPipeExtractor")
+                    resolveOnDeviceAndPlay(track, videoId = directVideoId, startedAtMs = startedAtMs)
                     return@launch
                 }
 
@@ -645,6 +734,7 @@ class NaadaPlaybackController(
                 activeStreamSource = sourceTag,
                 activeYouTubeVideoId = null,
                 isBuffering = true,
+                isReconnecting = false,
                 errorMessage = null
             )
         }
@@ -759,6 +849,58 @@ class NaadaPlaybackController(
         }
     }
 
+    private fun loadLyricsForTrack(
+        track: Track,
+        overrideTitle: String? = null,
+        overrideArtist: String? = null,
+        forceRefresh: Boolean = false
+    ) {
+        lyricsJob?.cancel()
+        _state.update {
+            it.copy(
+                isLoadingLyrics = true,
+                lyricsError = null,
+                isInstrumentalLyrics = false
+            )
+        }
+        lyricsJob = scope.launch {
+            val payload = repository.fetchLyricsBundle(
+                track = track,
+                overrideTitle = overrideTitle,
+                overrideArtist = overrideArtist,
+                forceRefresh = forceRefresh
+            )
+            if (_state.value.currentTrack?.id == track.id) {
+                _state.update {
+                    it.copy(
+                        lyrics = payload.plainLyrics ?: if (overrideTitle == null) it.lyrics else null,
+                        syncedLyrics = payload.syncedLines,
+                        isInstrumentalLyrics = payload.isInstrumental,
+                        lyricsError = payload.errorMessage,
+                        isLoadingLyrics = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryLyrics() {
+        val track = _state.value.currentTrack ?: return
+        loadLyricsForTrack(track, forceRefresh = true)
+    }
+
+    fun searchLyricsManually(customTitle: String, customArtist: String) {
+        val track = _state.value.currentTrack ?: return
+        val cleanTitle = customTitle.trim()
+        if (cleanTitle.isBlank()) return
+        loadLyricsForTrack(
+            track = track,
+            overrideTitle = cleanTitle,
+            overrideArtist = customArtist.trim(),
+            forceRefresh = true
+        )
+    }
+
     private fun showPlaybackFailure(userMessage: String, error: Throwable?) {
         if (error != null) {
             Log.e(TAG, "$userMessage (${error.message})")
@@ -767,6 +909,7 @@ class NaadaPlaybackController(
             it.copy(
                 isPlaying = false,
                 isBuffering = false,
+                isReconnecting = false,
                 activeEngine = ActiveEngine.NONE,
                 activeStreamSource = SOURCE_NONE,
                 activeYouTubeVideoId = null,
@@ -801,6 +944,7 @@ class NaadaPlaybackController(
 
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
+        lastKnownPositionMs = clamped
         _state.update { it.copy(positionMs = clamped) }
         mediaController?.seekTo(clamped)
     }
@@ -1014,6 +1158,13 @@ class NaadaPlaybackController(
         val cachedUrl = prefetchedNativeStreams[track.id]?.url
         val resolvedUrl = if (!cachedUrl.isNullOrBlank()) {
             cachedUrl
+        } else if (knownYouTubeVideoId(track) != null) {
+            streamResolver.resolve(
+                track.title,
+                track.artist,
+                videoId = knownYouTubeVideoId(track),
+                targetDurationMs = track.durationMs
+            ).getOrNull()?.url
         } else {
             val res = repository.resolveStream(track.id).getOrNull()
             when (res) {

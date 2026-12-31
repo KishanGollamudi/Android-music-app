@@ -199,9 +199,10 @@ class OnDeviceStreamResolver(
                 }
             }
 
-            // Strategy 2: Scored search — "{coreTitle} {primaryArtist} official audio", fallback "{coreTitle} {primaryArtist} topic".
-            val coreTitle = StreamMatchValidator.normalizeWithoutParens(title).ifBlank { title.trim() }
+            // Strategy 2: Scored search — strip YouTube noise tags and pipe suffixes, extract singer if artist is a label.
+            val coreTitle = StreamMatchValidator.stripTitleNoise(title).ifBlank { title.trim() }
             val primaryArtist = StreamMatchValidator.extractPrimaryArtist(artist)
+                .ifBlank { StreamMatchValidator.extractArtistFromTitle(title) }
             val baseParts = listOf(coreTitle, primaryArtist).filter { it.isNotBlank() }
             val queries = listOf(
                 (baseParts + listOf("official", "audio")).joinToString(" "),
@@ -425,7 +426,9 @@ class OnDeviceStreamResolver(
     ): List<StreamInfoItem> {
         val reqTitleFull = StreamMatchValidator.normalize(targetTitle)
         val reqTitleCore = StreamMatchValidator.normalizeWithoutParens(targetTitle)
-        val primaryArtistNorm = StreamMatchValidator.normalize(StreamMatchValidator.extractPrimaryArtist(targetArtist))
+        val resolvedArtist = StreamMatchValidator.extractPrimaryArtist(targetArtist)
+            .ifBlank { StreamMatchValidator.extractArtistFromTitle(targetTitle) }
+        val primaryArtistNorm = StreamMatchValidator.normalize(resolvedArtist)
         val targetDurationSec = if (targetDurationMs > 0L) targetDurationMs / 1000L else 0L
 
         val scored = items.mapNotNull { item ->

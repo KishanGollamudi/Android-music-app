@@ -205,9 +205,9 @@ fun MiniPlayerBar(
                 )
                 Spacer(modifier = Modifier.height(1.dp))
                 Text(
-                    text = track.artist,
+                    text = if (playbackState.isReconnecting) "Reconnecting stream…" else track.artist,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MehfilTextSecondary,
+                    color = if (playbackState.isReconnecting) palette.accentSecondary else MehfilTextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

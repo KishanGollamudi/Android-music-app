@@ -266,20 +266,35 @@ class NaadaRepository(
      * Fetches synced LRC lyrics directly from LRCLib, falling back to backend plain lyrics
      * when LRCLib has no match.
      */
-    suspend fun fetchLyricsBundle(track: Track): LyricsPayload {
+    suspend fun fetchLyricsBundle(
+        track: Track,
+        overrideTitle: String? = null,
+        overrideArtist: String? = null,
+        forceRefresh: Boolean = false
+    ): LyricsPayload {
+        val queryTitle = overrideTitle?.takeIf { it.isNotBlank() } ?: track.title
+        val queryArtist = overrideArtist ?: track.artist
+        val cacheKey = if (overrideTitle.isNullOrBlank()) track.id else "${track.id}::manual"
+
         val lrcPayload = runCatching {
             lrcLibClient.fetchLyrics(
-                trackId = track.id,
-                title = track.title,
-                artist = track.artist,
-                durationMs = track.durationMs
+                trackId = cacheKey,
+                title = queryTitle,
+                artist = queryArtist,
+                durationMs = track.durationMs,
+                forceRefresh = forceRefresh
             )
         }.getOrDefault(LyricsPayload())
 
-        if (!lrcPayload.isEmpty) return lrcPayload
+        if (!lrcPayload.isEmpty || lrcPayload.errorMessage != null) return lrcPayload
 
-        val backendPlain = runCatching { api.fetchLyrics(track.id) }.getOrNull()
-        return LyricsPayload(plainLyrics = backendPlain?.takeIf { it.isNotBlank() })
+        if (overrideTitle.isNullOrBlank()) {
+            val backendPlain = runCatching { api.fetchLyrics(track.id) }.getOrNull()
+            if (!backendPlain.isNullOrBlank()) {
+                return LyricsPayload(plainLyrics = backendPlain)
+            }
+        }
+        return lrcPayload
     }
 
     suspend fun resolveStream(trackId: String): Result<StreamResolution> = api.resolveStream(trackId)

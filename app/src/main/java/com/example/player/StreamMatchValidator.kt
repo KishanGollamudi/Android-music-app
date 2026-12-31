@@ -10,9 +10,43 @@ import kotlin.math.abs
 object StreamMatchValidator {
 
     private val parentheticalRegex = Regex("\\(.*?\\)|\\[.*?\\]")
+    private val pipeBulletSuffixRegex = Regex("""\s*[|•]\s*.*$""")
+    private val titleNoiseTagRegex = Regex(
+        """(?i)\b(?:official\s+music\s+video|official\s+video|official\s+audio|lyrical\s+video|lyric\s+video|official\s+lyrics?|full\s+video\s+song|full\s+audio\s+song|full\s+song|video\s+song|audio\s+song|music\s+video|lyrics?|4k|hd|hq)\b"""
+    )
+    private val fromMovieTagRegex = Regex("""(?i)\(\s*from\s+[^)]*\)|\[\s*from\s+[^\]]*]""")
     private val nonAlphaNumRegex = Regex("[^a-z0-9\\s]")
     private val whitespaceRegex = Regex("\\s+")
     private val artistSplitRegex = Regex("(?i)\\s*(?:,|&|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bwith\\b|\\band\\b|\\bx\\b)\\s*")
+    private val youTubeVideoIdRegex = Regex("""^[A-Za-z0-9_-]{11}$""")
+
+    /** Generic music labels / YouTube channels that should never block artist validation or break LRCLib lookups. */
+    private val genericLabelMarkers = listOf(
+        "indie music label",
+        "t series",
+        "tseries",
+        "sony music",
+        "zee music",
+        "saregama",
+        "yrf",
+        "yash raj",
+        "aditya music",
+        "lahari music",
+        "vevo",
+        "tips official",
+        "tips music",
+        "dharma productions",
+        "eros now",
+        "speed records",
+        "times music",
+        "junglee music",
+        "shemaroo",
+        "think music",
+        "sun music",
+        "anand audio",
+        "dmx",
+        "youtube"
+    )
 
     /** Disqualifying terms rejected unless the requested title explicitly asks for them. */
     val saavnRejectedTerms = listOf(
@@ -56,26 +90,105 @@ object StreamMatchValidator {
             .replace(whitespaceRegex, " ")
             .trim()
 
-    fun normalizeWithoutParens(raw: String): String =
-        raw.lowercase()
+    /**
+     * Produces a human-readable cleaned title suitable for API search queries (preserves casing):
+     * removes everything after `|` / `•`, `(From "...")`, `[Lyrics]`, `(Official Video)`, and trailing noise tags.
+     */
+    fun stripTitleNoise(raw: String): String {
+        val beforePipe = raw.replace(pipeBulletSuffixRegex, " ")
+        val withoutTags = beforePipe
+            .replace(fromMovieTagRegex, " ")
             .replace(parentheticalRegex, " ")
+            .replace(titleNoiseTagRegex, " ")
+        return withoutTags
+            .replace(Regex("""\s*[-–—:]\s*$"""), " ")
+            .replace(whitespaceRegex, " ")
+            .trim(' ', '-', '–', '—', ':', ',', '|', '•')
+    }
+
+    /**
+     * Attempts to extract the singer/artist from a YouTube-style pipe-delimited title such as
+     * `"Jeeja Official Video | Darshan Raval | Chandni B. | Lijo"` -> `"Darshan Raval"`.
+     */
+    fun extractArtistFromTitle(rawTitle: String): String {
+        val segments = rawTitle.split(Regex("""\s*[|•]\s*"""))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        if (segments.size < 2) return ""
+        return segments.drop(1)
+            .map { seg ->
+                seg.replace(parentheticalRegex, " ")
+                    .replace(titleNoiseTagRegex, " ")
+                    .replace(whitespaceRegex, " ")
+                    .trim(' ', '-', '–', '—', ':', ',', '.')
+            }
+            .firstOrNull { candidate ->
+                val norm = normalize(candidate)
+                norm.length >= 2 &&
+                    !isGenericLabelOrChannel(candidate) &&
+                    !isPlaceholderArtist(candidate) &&
+                    !norm.startsWith("ft ") &&
+                    !norm.startsWith("feat ") &&
+                    !norm.contains("new song") &&
+                    !norm.contains("latest song") &&
+                    !norm.contains("out now")
+            }
+            .orEmpty()
+    }
+
+    fun isYouTubeVideoId(id: String): Boolean {
+        val trimmed = id.trim()
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("saavn_") ||
+            lower.startsWith("local_") ||
+            lower.startsWith("yt_") ||
+            lower.startsWith("jio_") ||
+            lower.startsWith("track_")
+        ) {
+            return false
+        }
+        return youTubeVideoIdRegex.matches(trimmed)
+    }
+
+    fun isGenericLabelOrChannel(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return false
+        if (trimmed.endsWith("- Topic", ignoreCase = true)) return true
+        val norm = normalize(trimmed)
+        if (norm.isBlank()) return false
+        if (norm.endsWith(" topic") ||
+            norm.endsWith(" vevo") ||
+            (norm.length > 4 && norm.endsWith("vevo")) ||
+            norm == "topic" ||
+            norm == "vevo"
+        ) {
+            return true
+        }
+        return genericLabelMarkers.any { marker ->
+            norm == marker || containsWholePhrase(norm, marker)
+        }
+    }
+
+    fun normalizeWithoutParens(raw: String): String =
+        stripTitleNoise(raw)
+            .lowercase()
             .replace(nonAlphaNumRegex, " ")
             .replace(whitespaceRegex, " ")
             .trim()
 
     fun extractPrimaryArtist(artistField: String): String {
         val cleaned = artistField.trim()
-        if (cleaned.isBlank() || isPlaceholderArtist(cleaned)) return ""
+        if (cleaned.isBlank() || isPlaceholderArtist(cleaned) || isGenericLabelOrChannel(cleaned)) return ""
         return cleaned.split(artistSplitRegex)
             .map { it.trim() }
-            .firstOrNull { it.isNotBlank() && !isPlaceholderArtist(it) }
+            .firstOrNull { it.isNotBlank() && !isPlaceholderArtist(it) && !isGenericLabelOrChannel(it) }
             .orEmpty()
     }
 
     fun extractArtistParts(artistField: String): List<String> =
         artistField.split(artistSplitRegex)
             .map { normalize(it) }
-            .filter { it.length >= 2 && !isPlaceholderArtist(it) }
+            .filter { it.length >= 2 && !isPlaceholderArtist(it) && !isGenericLabelOrChannel(it) }
             .distinct()
 
     fun isPlaceholderArtist(name: String): Boolean {
@@ -96,10 +209,13 @@ object StreamMatchValidator {
 
     /**
      * Checks that at least one meaningful token from [requestedArtist]'s primary artist matches
-     * [candidateArtist]. Rejects immediately if they do not match.
-     * Returns true only when either side has no meaningful artist metadata.
+     * [candidateArtist]. Generic labels/channels (`Indie Music Label`, `T-Series`, `- Topic`, etc.)
+     * are treated as non-blocking. Returns true when either side has no meaningful artist metadata.
      */
     fun artistMatches(requestedArtist: String, candidateArtist: String): Boolean {
+        if (isGenericLabelOrChannel(requestedArtist) || isGenericLabelOrChannel(candidateArtist)) {
+            return true
+        }
         val reqPrimary = normalize(extractPrimaryArtist(requestedArtist))
         val candNorm = normalize(candidateArtist)
         if (reqPrimary.isBlank() || candNorm.isBlank() || isPlaceholderArtist(candidateArtist)) {

@@ -476,7 +476,11 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                 onMoveQueueItem = { from, to -> viewModel.playbackController.moveQueueItem(from, to) },
                 onSetSleepTimer = { option -> viewModel.playbackController.setSleepTimer(option) },
                 onOpenEqualizer = { openSystemEqualizer() },
-                onTryAlternateSource = { viewModel.playbackController.tryAlternateAudioSource() }
+                onTryAlternateSource = { viewModel.playbackController.tryAlternateAudioSource() },
+                onRetryLyrics = { viewModel.playbackController.retryLyrics() },
+                onManualSearchLyrics = { title, artist ->
+                    viewModel.playbackController.searchLyricsManually(title, artist)
+                }
             )
         }
 

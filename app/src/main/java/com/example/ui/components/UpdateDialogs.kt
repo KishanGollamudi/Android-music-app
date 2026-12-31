@@ -244,6 +244,12 @@ fun UpdateReleaseDialog(
                         color = MehfilTextSecondary
                     )
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Tip: Export a JSON backup of your Likes & playlists in Settings before updating.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accentSecondary
+                )
             }
         },
         dismissButton = {

@@ -73,14 +73,14 @@ import com.example.ui.theme.MehfilTextSecondary
 
 private val searchFilterTabs = listOf("All", "Songs", "Albums", "Artists", "Moods")
 private val discoverMoods = listOf(
-    "Telugu Hits",
-    "Hindi Classics",
-    "Late Night",
+    "Telugu",
+    "Hindi",
+    "Tamil",
+    "Indie",
     "Lo-Fi",
-    "Devotional",
     "Global Pop",
-    "Workout",
-    "Acoustic"
+    "Late Night",
+    "Devotional"
 )
 
 @OptIn(ExperimentalLayoutApi::class)

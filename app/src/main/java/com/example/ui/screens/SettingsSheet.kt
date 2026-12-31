@@ -420,6 +420,11 @@ fun SettingsSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MehfilTextSecondary
                     )
+                    Text(
+                        text = "Tip: Export a backup before installing updates to keep your Likes & playlists safe.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accentSecondary
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)

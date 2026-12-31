@@ -1,10 +1,11 @@
 package com.example
 
 import com.example.player.StreamMatchValidator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class StreamMatchValidatorTest {
@@ -113,5 +114,78 @@ class StreamMatchValidatorTest {
         )
         assertNotNull(reason)
         assertTrue(reason!!.contains("title mismatch"))
+    }
+
+    @Test
+    fun `strips youtube noise tags and pipe suffixes`() {
+        assertEquals(
+            "Jeeja",
+            StreamMatchValidator.stripTitleNoise("Jeeja Official Video | Darshan Raval | Chandni B. | Lijo")
+        )
+        assertEquals(
+            "Kesariya",
+            StreamMatchValidator.stripTitleNoise("Kesariya Full Song (From \"Brahmastra\") [Lyrics] 4K HD")
+        )
+        assertEquals(
+            "Butta Bomma",
+            StreamMatchValidator.stripTitleNoise("Butta Bomma • Lyrical Video | Allu Arjun")
+        )
+    }
+
+    @Test
+    fun `extracts primary singer from youtube pipe delimited title`() {
+        assertEquals(
+            "Darshan Raval",
+            StreamMatchValidator.extractArtistFromTitle("Jeeja Official Video | Darshan Raval | Chandni B. | Lijo")
+        )
+        assertEquals(
+            "",
+            StreamMatchValidator.extractArtistFromTitle("Jeeja Official Video | T-Series")
+        )
+    }
+
+    @Test
+    fun `treats generic record labels and channels as non blocking`() {
+        val labels = listOf(
+            "Indie Music Label",
+            "T-Series",
+            "Sony Music India",
+            "Zee Music Company",
+            "Saregama",
+            "YRF",
+            "Aditya Music",
+            "Lahari Music",
+            "Arijit Singh - Topic",
+            "DuaLipaVEVO"
+        )
+        for (label in labels) {
+            assertTrue("Expected generic label for '$label'", StreamMatchValidator.isGenericLabelOrChannel(label))
+            assertTrue(
+                "Expected non-blocking artist match for '$label'",
+                StreamMatchValidator.artistMatches(label, "Darshan Raval")
+            )
+        }
+        assertFalse(StreamMatchValidator.isGenericLabelOrChannel("Dua Lipa"))
+    }
+
+    @Test
+    fun `validates youtube style title with generic label artist`() {
+        val reason = StreamMatchValidator.isValidTrackMatch(
+            requestedTitle = "Jeeja Official Video | Darshan Raval | Chandni B. | Lijo",
+            requestedArtist = "Indie Music Label",
+            requestedDurationMs = 215_000L,
+            candidateTitle = "Jeeja",
+            candidateArtist = "Darshan Raval",
+            candidateDurationMs = 214_000L
+        )
+        assertNull("Expected valid match for YouTube-style title with generic label, got: $reason", reason)
+    }
+
+    @Test
+    fun `identifies eleven character youtube video ids`() {
+        assertTrue(StreamMatchValidator.isYouTubeVideoId("dQw4w9WgXcQ"))
+        assertTrue(StreamMatchValidator.isYouTubeVideoId("abc_123-XYZ"))
+        assertFalse(StreamMatchValidator.isYouTubeVideoId("saavn_12345"))
+        assertFalse(StreamMatchValidator.isYouTubeVideoId("too_short"))
     }
 }

@@ -3,7 +3,6 @@ package com.example.player
 import android.content.Context
 import android.net.Uri
 import android.util.Log
-import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
@@ -23,7 +22,7 @@ import java.util.TreeSet
  * Dynamic LRU [CacheEvictor] whose [maxBytes] cap can be updated at runtime from Settings
  * without recreating the underlying [SimpleCache].
  */
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 class DynamicLruCacheEvictor(@Volatile var maxBytes: Long) : CacheEvictor {
     private val leastRecentlyUsed = TreeSet<CacheSpan>(Comparator { lhs, rhs ->
         val lastTouchDiff = lhs.lastTouchTimestamp - rhs.lastTouchTimestamp
@@ -82,7 +81,7 @@ class DynamicLruCacheEvictor(@Volatile var maxBytes: Long) : CacheEvictor {
  * Manages a single app-wide Media3 [SimpleCache] + [CacheDataSource.Factory] for offline
  * audio playback and manual track pinning keyed by `track.id` (surviving expiring CDN/stream URLs).
  */
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 class AudioCacheManager private constructor(context: Context, initialCapMb: Int) {
 
     private val cacheDir = File(context.applicationContext.filesDir, CACHE_DIR_NAME)

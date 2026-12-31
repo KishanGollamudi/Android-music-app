@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -46,16 +47,21 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -63,6 +69,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -141,6 +150,8 @@ fun NowPlayingSheet(
     onSetSleepTimer: (SleepTimerOption) -> Unit = {},
     onOpenEqualizer: () -> Unit = {},
     onTryAlternateSource: () -> Unit = {},
+    onRetryLyrics: () -> Unit = {},
+    onManualSearchLyrics: (title: String, artist: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     BackHandler { onDismiss() }
@@ -231,6 +242,7 @@ fun NowPlayingSheet(
                         color = MehfilTextPrimary
                     )
                     val sourceBadgeText = when {
+                        playbackState.isReconnecting -> "Reconnecting stream…"
                         playbackState.activeEngine != ActiveEngine.EXOPLAYER -> "Naada Audio"
                         playbackState.activeStreamSource == NaadaPlaybackController.SOURCE_NATIVE_SAAVN ->
                             "Native Audio • ExoPlayer"
@@ -243,10 +255,10 @@ fun NowPlayingSheet(
                     Text(
                         text = sourceBadgeText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (playbackState.activeEngine == ActiveEngine.EXOPLAYER) {
-                            palette.accentSecondary
-                        } else {
-                            MehfilTextSecondary
+                        color = when {
+                            playbackState.isReconnecting -> palette.accent
+                            playbackState.activeEngine == ActiveEngine.EXOPLAYER -> palette.accentSecondary
+                            else -> MehfilTextSecondary
                         },
                         modifier = Modifier.testTag("now_playing_source_badge")
                     )
@@ -847,9 +859,15 @@ fun NowPlayingSheet(
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MehfilTextPrimary
                             )
-                            if (playbackState.syncedLyrics.isNotEmpty()) {
+                            val lyricsBadge = when {
+                                playbackState.syncedLyrics.isNotEmpty() -> "Synced"
+                                playbackState.isInstrumentalLyrics -> "Instrumental"
+                                !playbackState.lyrics.isNullOrBlank() -> "Plain"
+                                else -> null
+                            }
+                            if (lyricsBadge != null) {
                                 Text(
-                                    text = "Synced",
+                                    text = lyricsBadge,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold
@@ -962,23 +980,166 @@ fun NowPlayingSheet(
                                         }
                                     }
                                 }
+                                playbackState.isInstrumentalLyrics -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 18.dp)
+                                            .testTag("lyrics_instrumental_state"),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MusicNote,
+                                            contentDescription = null,
+                                            tint = palette.accentSecondary,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                        Text(
+                                            text = "Instrumental track",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MehfilTextPrimary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Text(
+                                            text = "No vocals listed on LRCLib",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MehfilTextMuted,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
                                 !playbackState.lyrics.isNullOrBlank() -> {
-                                    Text(
-                                        text = playbackState.lyrics,
-                                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 28.sp),
-                                        color = MehfilTextPrimary,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.padding(vertical = 8.dp)
-                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 320.dp)
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                                            .testTag("plain_lyrics_view"),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = playbackState.lyrics,
+                                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 28.sp),
+                                            color = MehfilTextPrimary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
                                 else -> {
-                                    Text(
-                                        text = "No lyrics available for this track",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MehfilTextMuted,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.padding(vertical = 12.dp)
-                                    )
+                                    var showManualSearch by remember(track.id) { mutableStateOf(false) }
+                                    var manualTitle by remember(track.id) { mutableStateOf(track.title) }
+                                    var manualArtist by remember(track.id) { mutableStateOf(track.artist) }
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 12.dp)
+                                            .testTag("lyrics_not_found_state"),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = playbackState.lyricsError ?: "No lyrics found for this track",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MehfilTextSecondary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = onRetryLyrics,
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("lyrics_retry_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Refresh,
+                                                    contentDescription = null,
+                                                    tint = palette.accent,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Retry", color = palette.accent)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { showManualSearch = !showManualSearch },
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("lyrics_manual_search_toggle")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Search,
+                                                    contentDescription = null,
+                                                    tint = MehfilTextPrimary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Search manually", color = MehfilTextPrimary)
+                                            }
+                                        }
+                                        AnimatedVisibility(visible = showManualSearch) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = manualTitle,
+                                                    onValueChange = { manualTitle = it },
+                                                    label = { Text("Song title") },
+                                                    singleLine = true,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    colors = OutlinedTextFieldDefaults.colors(
+                                                        focusedBorderColor = palette.accent,
+                                                        unfocusedBorderColor = MehfilHairlineBorder,
+                                                        focusedTextColor = MehfilTextPrimary,
+                                                        unfocusedTextColor = MehfilTextPrimary
+                                                    ),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("lyrics_manual_title_input")
+                                                )
+                                                OutlinedTextField(
+                                                    value = manualArtist,
+                                                    onValueChange = { manualArtist = it },
+                                                    label = { Text("Artist (optional)") },
+                                                    singleLine = true,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    colors = OutlinedTextFieldDefaults.colors(
+                                                        focusedBorderColor = palette.accent,
+                                                        unfocusedBorderColor = MehfilHairlineBorder,
+                                                        focusedTextColor = MehfilTextPrimary,
+                                                        unfocusedTextColor = MehfilTextPrimary
+                                                    ),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("lyrics_manual_artist_input")
+                                                )
+                                                Button(
+                                                    onClick = { onManualSearchLyrics(manualTitle, manualArtist) },
+                                                    enabled = manualTitle.isNotBlank(),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = palette.accent,
+                                                        contentColor = palette.onAccent
+                                                    ),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("lyrics_manual_search_submit")
+                                                ) {
+                                                    Text("Search LRCLib", fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

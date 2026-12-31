@@ -66,11 +66,15 @@ jobs:
           script: |
             adb wait-for-device
             adb install -r app/build/outputs/apk/debug/*.apk
-            maestro test .maestro/ --format junit --output qa-report.xml
+            maestro test .maestro/ --format junit --output qa-report.xml || (adb exec-out screencap -p > fail.png && adb shell uiautomator dump /sdcard/ui.xml && adb pull /sdcard/ui.xml fail.xml && exit 1)
 
-      - name: Upload QA Report
+      - name: Upload QA Report & Debug Captures
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: qa-test-report
-          path: qa-report.xml
+          path: |
+            qa-report.xml
+            fail.png
+            fail.xml
+          if-no-files-found: warn

@@ -162,20 +162,29 @@ data class SearchCacheEntity(
 
 @Dao
 interface NaadaDao {
-    @Query("SELECT * FROM recent_searches ORDER BY timestamp DESC LIMIT 12")
+    @Query("SELECT * FROM recent_searches ORDER BY timestamp DESC LIMIT 3")
     fun observeRecentSearches(): Flow<List<RecentSearchEntity>>
+
+    @Query("SELECT * FROM recent_searches ORDER BY timestamp DESC")
+    suspend fun getAllRecentSearches(): List<RecentSearchEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRecentSearch(entity: RecentSearchEntity)
 
-    @Query("DELETE FROM recent_searches WHERE query = :query")
+    @Query("DELETE FROM recent_searches WHERE LOWER(TRIM(query)) = LOWER(TRIM(:query))")
     suspend fun deleteRecentSearch(query: String)
 
     @Query("DELETE FROM recent_searches")
     suspend fun clearRecentSearches()
 
-    @Query("SELECT * FROM recent_tracks ORDER BY playedAt DESC LIMIT 40")
+    @Query("SELECT * FROM recent_tracks ORDER BY playedAt DESC LIMIT 50")
     fun observeRecentTracks(): Flow<List<RecentTrackEntity>>
+
+    @Query("SELECT * FROM recent_tracks ORDER BY playedAt DESC")
+    suspend fun getAllRecentTracks(): List<RecentTrackEntity>
+
+    @Query("DELETE FROM recent_tracks WHERE id = :id")
+    suspend fun deleteRecentTrackById(id: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRecentTrack(entity: RecentTrackEntity)

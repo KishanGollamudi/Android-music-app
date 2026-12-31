@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.util.LruCache
 import com.example.data.backup.BackupPayload
 import com.example.data.backup.NaadaBackupManager
+import com.example.data.local.HistorySanitizer
 import com.example.data.local.LikedTrackEntity
 import com.example.data.local.NaadaDao
 import com.example.data.local.PlaylistEntity
@@ -13,6 +14,7 @@ import com.example.data.local.SearchCacheEntity
 import com.example.data.local.SessionStore
 import com.example.data.model.AddToPlaylistResult
 import com.example.data.model.DetailCollection
+import com.example.data.model.DisplayViewMode
 import com.example.data.model.HomeShelf
 import com.example.data.model.ListeningStats
 import com.example.data.model.LocalProfile
@@ -58,15 +60,16 @@ class NaadaRepository(
     val audioCacheCapMbFlow: Flow<Int> = sessionStore.audioCacheCapMbFlow
     val pinnedTrackIdsFlow: Flow<Set<String>> = sessionStore.pinnedTrackIdsFlow
     val themeFlow: Flow<AccentPreset> = sessionStore.themeFlow
+    val viewModeFlow: Flow<DisplayViewMode> = sessionStore.viewModeFlow
     val volumeFlow: Flow<Float> = sessionStore.volumeFlow
     val shuffleFlow: Flow<Boolean> = sessionStore.shuffleFlow
     val repeatFlow: Flow<RepeatMode> = sessionStore.repeatFlow
 
     val recentSearchesFlow: Flow<List<String>> = dao.observeRecentSearches()
-        .map { list -> list.map { it.query } }
+        .map { list -> HistorySanitizer.dedupeRecentSearches(list.map { it.query }) }
 
     val recentTracksFlow: Flow<List<Track>> = dao.observeRecentTracks()
-        .map { list -> list.map { it.toTrack() } }
+        .map { list -> HistorySanitizer.dedupeRecentTracks(list.map { it.toTrack() }) }
 
     val likedTracksFlow: Flow<List<Track>> = dao.observeLikedTracks()
         .map { list -> list.map { it.toTrack() } }
@@ -111,12 +114,57 @@ class NaadaRepository(
 
     suspend fun fetchHome(): Result<List<HomeShelf>> = api.fetchHome()
 
-    suspend fun search(query: String): Result<SearchResults> {
-        val trimmed = query.trim()
-        if (trimmed.isNotBlank()) {
-            dao.insertRecentSearch(RecentSearchEntity(query = trimmed))
+    suspend fun search(query: String, saveToHistory: Boolean = false): Result<SearchResults> {
+        val trimmed = HistorySanitizer.sanitizeRecentSearchInput(query)
+        if (saveToHistory && trimmed.isNotBlank()) {
+            recordRecentSearch(trimmed)
         }
         return searchWithCache(trimmed)
+    }
+
+    suspend fun recordRecentSearch(query: String) {
+        val cleaned = HistorySanitizer.sanitizeRecentSearchInput(query)
+        if (cleaned.isBlank()) return
+        // Case-insensitive dedupe: remove any prior matching entry before inserting fresh timestamp.
+        dao.deleteRecentSearch(cleaned)
+        dao.insertRecentSearch(
+            RecentSearchEntity(query = cleaned, timestamp = System.currentTimeMillis())
+        )
+        pruneRecentSearches()
+    }
+
+    suspend fun pruneRecentHistoryOnLaunch() {
+        runCatching { pruneRecentSearches() }
+        runCatching { pruneRecentTracks() }
+    }
+
+    private suspend fun pruneRecentSearches() {
+        val all = dao.getAllRecentSearches()
+        val keep = linkedSetOf<String>()
+        for (row in all) {
+            val cleaned = HistorySanitizer.sanitizeRecentSearchInput(row.query)
+            val key = cleaned.lowercase()
+            val shouldDrop = cleaned.isEmpty() ||
+                !keep.add(key) ||
+                keep.size > HistorySanitizer.MAX_RECENT_SEARCHES
+            if (shouldDrop) {
+                dao.deleteRecentSearch(row.query)
+            } else if (cleaned != row.query) {
+                dao.deleteRecentSearch(row.query)
+                dao.insertRecentSearch(row.copy(query = cleaned))
+            }
+        }
+    }
+
+    private suspend fun pruneRecentTracks() {
+        val all = dao.getAllRecentTracks()
+        val seen = hashSetOf<String>()
+        for (row in all) {
+            val key = HistorySanitizer.recentTrackDedupeKey(row.title, row.artist, row.id)
+            if (!seen.add(key)) {
+                dao.deleteRecentTrackById(row.id)
+            }
+        }
     }
 
     /** Silent search used by in-app playback fallback without polluting search history. */
@@ -300,6 +348,15 @@ class NaadaRepository(
     suspend fun resolveStream(trackId: String): Result<StreamResolution> = api.resolveStream(trackId)
 
     suspend fun recordRecentTrack(track: Track) {
+        val key = HistorySanitizer.recentTrackDedupeKey(track.title, track.artist, track.id)
+        val existing = dao.getAllRecentTracks()
+        for (row in existing) {
+            if (row.id == track.id ||
+                HistorySanitizer.recentTrackDedupeKey(row.title, row.artist, row.id) == key
+            ) {
+                dao.deleteRecentTrackById(row.id)
+            }
+        }
         dao.insertRecentTrack(RecentTrackEntity.fromTrack(track))
     }
 
@@ -380,6 +437,7 @@ class NaadaRepository(
     }
 
     suspend fun setTheme(preset: AccentPreset) = sessionStore.saveTheme(preset)
+    suspend fun setViewMode(mode: DisplayViewMode) = sessionStore.saveViewMode(mode)
     suspend fun setVolume(volume: Float) = sessionStore.saveVolume(volume)
     suspend fun setShuffle(enabled: Boolean) = sessionStore.saveShuffle(enabled)
     suspend fun setRepeat(mode: RepeatMode) = sessionStore.saveRepeat(mode)

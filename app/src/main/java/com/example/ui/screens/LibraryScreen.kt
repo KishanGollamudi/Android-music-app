@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.DisplayViewMode
 import com.example.data.model.PlaybackState
 import com.example.data.model.Track
 import com.example.data.model.UserPlaylist
@@ -83,7 +84,10 @@ fun LibraryScreen(
     playlists: List<UserPlaylist>,
     playbackState: PlaybackState,
     likedIds: Set<String>,
+    viewMode: DisplayViewMode = DisplayViewMode.LIST,
     bottomPadding: PaddingValues,
+    onToggleViewMode: () -> Unit = {},
+    onOpenRecentlyPlayed: () -> Unit = {},
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
@@ -253,11 +257,11 @@ fun LibraryScreen(
                             item {
                                 LibraryShortcutCard(
                                     title = "Recently Played",
-                                    subtitle = "${recentTracks.size} tracks",
+                                    subtitle = "${recentTracks.size} tracks • See All",
                                     icon = Icons.Rounded.History,
-                                    colors = listOf(Color(0xFF214641), Color(0xFF152028)),
+                                    colors = listOf(palette.surfaceTint, MaterialTheme.colorScheme.surface),
                                     iconTint = palette.accentSecondary,
-                                    onClick = { selectedChip = "Recent" }
+                                    onClick = onOpenRecentlyPlayed
                                 )
                             }
                             items(playlists, key = { "card_${it.id}" }) { playlist ->
@@ -350,7 +354,7 @@ fun LibraryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp),
+                                .padding(start = 20.dp, end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -359,15 +363,28 @@ fun LibraryScreen(
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = MehfilTextPrimary
                             )
-                            if (activeList.isNotEmpty()) {
-                                Text(
-                                    text = "Play All",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = palette.accent,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable { onPlayTrack(activeList.first(), activeList) }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (activeList.isNotEmpty()) {
+                                    Text(
+                                        text = if (selectedChip == "Recent") "See All" else "Play All",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.accent,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                if (selectedChip == "Recent") {
+                                                    onOpenRecentlyPlayed()
+                                                } else {
+                                                    onPlayTrack(activeList.first(), activeList)
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                                ViewModeToggleButton(
+                                    viewMode = viewMode,
+                                    onToggle = onToggleViewMode,
+                                    testTag = "library_view_toggle"
                                 )
                             }
                         }
@@ -391,6 +408,31 @@ fun LibraryScreen(
                                     color = MehfilTextMuted,
                                     textAlign = TextAlign.Center
                                 )
+                            }
+                        }
+                    } else if (viewMode == DisplayViewMode.GRID) {
+                        val rows = activeList.chunked(2)
+                        items(rows.size, key = { "${selectedChip}_grid_row_$it" }) { rowIdx ->
+                            val pair = rows[rowIdx]
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                pair.forEach { track ->
+                                    val isCurrent = playbackState.currentTrack?.id == track.id
+                                    TrackGridCard(
+                                        track = track,
+                                        isCurrent = isCurrent,
+                                        isPlaying = isCurrent && playbackState.isPlaying,
+                                        onClick = { onPlayTrack(track, activeList) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     } else {

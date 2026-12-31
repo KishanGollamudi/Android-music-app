@@ -1,12 +1,16 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,18 +36,23 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Mood
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelfImprovement
+import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -61,6 +70,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -71,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.DisplayViewMode
 import com.example.data.model.HomeShelf
 import com.example.data.model.MediaCardItem
 import com.example.data.model.MediaItemType
@@ -91,9 +103,10 @@ import com.example.ui.theme.MehfilTextSecondary
 
 private data class QuickCategory(
     val label: String,
-    val query: String,
+    val query: String?,
     val icon: ImageVector,
-    val tint: Color
+    val tint: Color,
+    val isGenreBrowser: Boolean = false
 )
 
 private data class StarterMoodCard(
@@ -101,16 +114,18 @@ private data class StarterMoodCard(
     val subtitle: String,
     val query: String,
     val startColor: Color,
-    val endColor: Color
+    val endColor: Color,
+    val icon: ImageVector
 )
 
-private val curatedStarterMoods = listOf(
-    StarterMoodCard("Telugu Hits", "Trending Tollywood", "Telugu Hits", Color(0xFF4C3580), Color(0xFF1F2A4D)),
-    StarterMoodCard("Hindi Classics", "Timeless Bollywood", "Hindi Classics", Color(0xFF284D47), Color(0xFF1A2538)),
-    StarterMoodCard("Late Night", "Soft ambient vibes", "Late Night Chill", Color(0xFF262A56), Color(0xFF18152C)),
-    StarterMoodCard("Lo-Fi", "Calm focus beats", "Lo-Fi Beats", Color(0xFF1E434D), Color(0xFF14212C)),
-    StarterMoodCard("Devotional", "Peaceful bhajans", "Devotional", Color(0xFF53335E), Color(0xFF221A34)),
-    StarterMoodCard("Global Pop", "World chart favorites", "Global Pop Hits", Color(0xFF25455C), Color(0xFF191D33))
+private val starterMoods = listOf(
+    StarterMoodCard("Telugu Hits", "Trending Tollywood", "Telugu", Color(0xFF5B3899), Color(0xFF1D244A), Icons.Rounded.Whatshot),
+    StarterMoodCard("Hindi Classics", "Timeless Bollywood", "Hindi", Color(0xFF1F665B), Color(0xFF142536), Icons.Rounded.MusicNote),
+    StarterMoodCard("Tamil Beats", "Kollywood favorites", "Tamil", Color(0xFF6B2D5C), Color(0xFF1F1633), Icons.Rounded.GraphicEq),
+    StarterMoodCard("Late Night", "Soft ambient vibes", "Late Night", Color(0xFF28306E), Color(0xFF14132C), Icons.Rounded.NightlightRound),
+    StarterMoodCard("Lo-Fi", "Calm focus beats", "Lo-Fi", Color(0xFF185666), Color(0xFF10202B), Icons.Rounded.Mood),
+    StarterMoodCard("Devotional", "Peaceful bhajans", "Devotional", Color(0xFF5E3452), Color(0xFF21162C), Icons.Rounded.SelfImprovement),
+    StarterMoodCard("Global Pop", "World chart favorites", "Global Pop", Color(0xFF1F4E78), Color(0xFF131A30), Icons.Rounded.Public)
 )
 
 @Composable
@@ -118,15 +133,20 @@ fun HomeScreen(
     shelves: List<HomeShelf>,
     recentTracks: List<Track>,
     playbackState: PlaybackState,
+    viewMode: DisplayViewMode,
     isLoading: Boolean,
     isSyncing: Boolean,
     showStarterFallback: Boolean,
     displayName: String,
     bottomPadding: PaddingValues,
+    onToggleViewMode: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenDiscoverMoods: (String?) -> Unit = { onOpenSearch() },
+    onOpenRecentlyPlayed: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onSearchTag: (String) -> Unit,
+    onOpenGenre: (String?) -> Unit = { onOpenDiscoverMoods(it) },
     onCardClick: (MediaCardItem) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -145,10 +165,10 @@ fun HomeScreen(
     val featuredTrack = featuredItem?.track ?: recentTracks.firstOrNull()
 
     val quickCategories = listOf(
-        QuickCategory("Top Charts", "Top Charts", Icons.Rounded.LocalFireDepartment, Color(0xFF9D8DF1)),
-        QuickCategory("Moods", "Chill Moods", Icons.Rounded.Mood, Color(0xFF7CE7C7)),
-        QuickCategory("Genres", "Indie Pop", Icons.Rounded.GraphicEq, Color(0xFF93C5FD)),
-        QuickCategory("New Releases", "New Releases", Icons.Rounded.NewReleases, Color(0xFFD98BFF))
+        QuickCategory("Top Charts", "Top Charts", Icons.Rounded.LocalFireDepartment, palette.accent),
+        QuickCategory("Moods", null, Icons.Rounded.Mood, palette.accentSecondary, isGenreBrowser = true),
+        QuickCategory("Genres", null, Icons.Rounded.GraphicEq, Color(0xFF7DD3FC), isGenreBrowser = true),
+        QuickCategory("New Releases", "New Releases", Icons.Rounded.NewReleases, Color(0xFFE879F9))
     )
 
     Column(
@@ -279,16 +299,7 @@ fun HomeScreen(
                         .height(188.dp)
                         .clip(RoundedCornerShape(24.dp))
                         .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(24.dp))
-                        .clickable {
-                            when {
-                                featuredTrack != null -> onPlayTrack(
-                                    featuredTrack,
-                                    shelves.firstOrNull()?.items?.mapNotNull { it.track }?.ifEmpty { recentTracks } ?: recentTracks
-                                )
-                                featuredItem != null -> onCardClick(featuredItem)
-                                else -> onSearchTag("Trending Hits")
-                            }
-                        }
+                        .clickable { onOpenDiscoverMoods(null) }
                         .testTag("home_hero_card")
                 ) {
                     if (featuredItem != null && featuredItem.artworkUrl.isNotBlank()) {
@@ -328,9 +339,9 @@ fun HomeScreen(
                             .padding(20.dp),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth(0.76f)) {
+                        Column(modifier = Modifier.fillMaxWidth(0.78f)) {
                             Text(
-                                text = if (featuredItem != null) "FEATURED PICK" else "NAADA EDITORIAL",
+                                text = "DISCOVER YOUR SOUND",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     letterSpacing = 1.4.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -339,7 +350,7 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = featuredItem?.title ?: "Discover\nYour Sound",
+                                text = featuredItem?.title ?: "Find Your\nNext Favorite",
                                 style = MaterialTheme.typography.headlineSmall.copy(
                                     fontWeight = FontWeight.ExtraBold,
                                     lineHeight = 29.sp
@@ -350,7 +361,7 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = featuredItem?.subtitle ?: "Telugu, Hindi, Lo-Fi & Global hits curated for you",
+                                text = featuredItem?.subtitle ?: "Telugu, Hindi, Tamil, Lo-Fi & Global picks for you",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MehfilTextSecondary,
                                 maxLines = 1,
@@ -359,29 +370,58 @@ fun HomeScreen(
                         }
 
                         Row(
-                            modifier = Modifier
-                                .height(42.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(palette.accent, palette.accentSecondary)
-                                    )
-                                )
-                                .padding(horizontal = 18.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = if (featuredTrack != null) Icons.Rounded.PlayArrow else Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = palette.onAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = if (featuredTrack != null) "Play Now" else "Explore Now",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = palette.onAccent
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .height(42.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(palette.accent, palette.accentSecondary)
+                                        )
+                                    )
+                                    .clickable {
+                                        when {
+                                            featuredTrack != null -> onPlayTrack(
+                                                featuredTrack,
+                                                shelves.firstOrNull()?.items?.mapNotNull { it.track }?.ifEmpty { recentTracks } ?: recentTracks
+                                            )
+                                            else -> onOpenDiscoverMoods(null)
+                                        }
+                                    }
+                                    .padding(horizontal = 18.dp)
+                                    .testTag("home_hero_cta"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (featuredTrack != null) Icons.Rounded.PlayArrow else Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = palette.onAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (featuredTrack != null) "Play Now" else "Explore Moods",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.onAccent
+                                )
+                            }
+                            if (featuredTrack != null) {
+                                Text(
+                                    text = "Browse",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MehfilTextPrimary,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0x660B0C10))
+                                        .border(1.dp, MehfilHairlineBorder, CircleShape)
+                                        .clickable { onOpenDiscoverMoods(null) }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                        .testTag("home_hero_discover_button")
+                                )
+                            }
                         }
                     }
                 }
@@ -400,7 +440,13 @@ fun HomeScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(16.dp))
-                                .clickable { onSearchTag(cat.query) }
+                                .clickable {
+                                    if (cat.isGenreBrowser || cat.query == null) {
+                                        onOpenGenre(null)
+                                    } else {
+                                        onSearchTag(cat.query)
+                                    }
+                                }
                                 .padding(vertical = 6.dp)
                                 .testTag("quick_cat_${cat.label.lowercase().replace(" ", "_")}"),
                             horizontalAlignment = Alignment.CenterHorizontally
@@ -444,11 +490,23 @@ fun HomeScreen(
                 }
             }
 
-            // 4. Live/Cached Shelves from /api/home
+            // 4. Compact Recently Played Entry Card (navigates to dedicated RecentlyPlayedScreen)
+            if (recentTracks.isNotEmpty()) {
+                item(key = "recently_played_entry_card") {
+                    RecentlyPlayedEntryCard(
+                        recentTracks = recentTracks,
+                        onOpenAll = onOpenRecentlyPlayed,
+                        onQuickPlay = { onPlayTrack(recentTracks.first(), recentTracks) },
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                }
+            }
+
+            // 5. Live/Cached Shelves from /api/home
             if (shelves.isNotEmpty()) {
                 items(shelves, key = { it.id }) { shelf ->
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SectionHeaderRow(title = shelf.title)
+                        SectionHeaderRow(title = humanizeShelfTitle(shelf.title))
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -471,22 +529,22 @@ fun HomeScreen(
                 }
             }
 
-            // 5. Curated Starter Mood Picks (when cold-starting >4s or /api/home returns empty)
+            // 6. Trending Categories / Mood Picks (upgraded gradient cards)
             if (showStarterFallback || shelves.isEmpty()) {
                 item(key = "starter_mood_shelf") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SectionHeaderRow(
                             title = "Trending Categories",
-                            trailingBadge = "Curated"
+                            trailingBadge = "Picked for You"
                         )
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(curatedStarterMoods, key = { it.query }) { mood ->
+                            items(starterMoods, key = { it.query }) { mood ->
                                 StarterMoodCardItem(
                                     mood = mood,
-                                    onClick = { onSearchTag(mood.query) }
+                                    onClick = { onOpenGenre(mood.query) }
                                 )
                             }
                         }
@@ -494,34 +552,77 @@ fun HomeScreen(
                 }
             }
 
-            // 6. Vertical Track Rows ("Recently Played" / "Top Picks")
-            val verticalTracks = if (recentTracks.isNotEmpty()) {
-                recentTracks.take(8)
-            } else {
-                shelves.flatMap { shelf -> shelf.items.mapNotNull { it.track } }.distinctBy { it.id }.take(6)
-            }
-            if (verticalTracks.isNotEmpty()) {
-                item(key = "vertical_tracks_header") {
-                    SectionHeaderRow(
-                        title = if (recentTracks.isNotEmpty()) "Recently Played" else "Top Picks"
-                    )
+            // 7. Quick Picks (uses freed space from moving full Recently Played off Home)
+            val quickPicks = shelves.flatMap { shelf -> shelf.items.mapNotNull { it.track } }
+                .distinctBy { it.id }
+                .ifEmpty { recentTracks }
+                .take(8)
+            if (quickPicks.isNotEmpty()) {
+                item(key = "quick_picks_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (shelves.isNotEmpty()) "Quick Picks" else "Jump Back In",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MehfilTextPrimary
+                        )
+                        ViewModeToggleButton(
+                            viewMode = viewMode,
+                            onToggle = onToggleViewMode,
+                            testTag = "home_view_toggle"
+                        )
+                    }
                 }
-                items(verticalTracks, key = { "vt_${it.id}" }) { track ->
-                    val isCurrent = playbackState.currentTrack?.id == track.id
-                    EditorialTrackRow(
-                        track = track,
-                        isCurrent = isCurrent,
-                        isPlaying = isCurrent && playbackState.isPlaying,
-                        onRowClick = {
-                            if (isCurrent) onTogglePlayPause() else onPlayTrack(track, verticalTracks)
-                        },
-                        onPlayNext = { onPlayNext(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) },
-                        onAddToQueue = { onAddToQueue(track) },
-                        isPinnedOffline = track.id in pinnedTrackIds,
-                        onToggleOffline = { onToggleOffline(track) },
-                        modifier = Modifier.padding(horizontal = 20.dp)
-                    )
+                if (viewMode == DisplayViewMode.GRID) {
+                    val rows = quickPicks.chunked(2)
+                    items(rows.size, key = { "hp_grid_row_$it" }) { rowIdx ->
+                        val pair = rows[rowIdx]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            pair.forEach { track ->
+                                val isCurrent = playbackState.currentTrack?.id == track.id
+                                TrackGridCard(
+                                    track = track,
+                                    isCurrent = isCurrent,
+                                    isPlaying = isCurrent && playbackState.isPlaying,
+                                    onClick = {
+                                        if (isCurrent) onTogglePlayPause() else onPlayTrack(track, quickPicks)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                } else {
+                    items(quickPicks, key = { "qp_${it.id}" }) { track ->
+                        val isCurrent = playbackState.currentTrack?.id == track.id
+                        EditorialTrackRow(
+                            track = track,
+                            isCurrent = isCurrent,
+                            isPlaying = isCurrent && playbackState.isPlaying,
+                            onRowClick = {
+                                if (isCurrent) onTogglePlayPause() else onPlayTrack(track, quickPicks)
+                            },
+                            onPlayNext = { onPlayNext(track) },
+                            onAddToPlaylist = { onAddToPlaylist(track) },
+                            onAddToQueue = { onAddToQueue(track) },
+                            isPinnedOffline = track.id in pinnedTrackIds,
+                            onToggleOffline = { onToggleOffline(track) },
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -656,62 +757,189 @@ private fun EditorialShelfCard(
 }
 
 @Composable
-private fun StarterMoodCardItem(
-    mood: StarterMoodCard,
-    onClick: () -> Unit
+private fun RecentlyPlayedEntryCard(
+    recentTracks: List<Track>,
+    onOpenAll: () -> Unit,
+    onQuickPlay: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val palette = LocalSongPalette.current
-    Box(
-        modifier = Modifier
-            .width(156.dp)
-            .height(148.dp)
+    val latest = recentTracks.first()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(Brush.linearGradient(listOf(mood.startColor, mood.endColor)))
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(
+                        palette.surfaceTint.copy(alpha = 0.85f),
+                        MaterialTheme.colorScheme.surface
+                    )
+                )
+            )
             .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .padding(14.dp)
-            .testTag("starter_mood_${mood.query.lowercase().replace(" ", "_")}")
+            .clickable(onClick = onOpenAll)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("home_recently_played_card"),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = Icons.Rounded.AutoAwesome,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.16f),
+        Box(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .size(44.dp)
-        )
-        Column(
-            modifier = Modifier.align(Alignment.BottomStart),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onQuickPlay)
         ) {
+            NaadaArtwork(
+                url = latest.artworkUrl,
+                contentDescription = latest.title,
+                modifier = Modifier.fillMaxSize(),
+                shape = RoundedCornerShape(12.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = mood.title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                text = "Recently Played",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                 color = MehfilTextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 1
             )
             Text(
-                text = mood.subtitle,
+                text = "${recentTracks.size} tracks • Last: ${latest.title}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MehfilTextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
+        Spacer(modifier = Modifier.width(8.dp))
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(palette.accent.copy(alpha = 0.14f))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = "See All",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = palette.accent
+            )
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = "Open Recently Played",
+                tint = palette.accent,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+private fun humanizeShelfTitle(raw: String): String = when {
+    raw.equals("Curated Playlists", ignoreCase = true) -> "Featured Playlists"
+    raw.equals("Curated Mixes", ignoreCase = true) -> "Picked for You"
+    raw.equals("Curated", ignoreCase = true) -> "Popular Right Now"
+    raw.contains("curated", ignoreCase = true) -> raw.replace(Regex("(?i)curated"), "Featured")
+    else -> raw
+}
+
+@Composable
+private fun StarterMoodCardItem(
+    mood: StarterMoodCard,
+    onClick: () -> Unit
+) {
+    val palette = LocalSongPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+        label = "moodCardScale"
+    )
+    val blendedStart = lerp(mood.startColor, palette.accent, 0.22f)
+    val blendedEnd = lerp(mood.endColor, palette.ambientMid, 0.35f)
+
+    Box(
+        modifier = Modifier
+            .width(164.dp)
+            .height(152.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(22.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(blendedStart, blendedEnd)
+                )
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick
+            )
+            .padding(14.dp)
+            .testTag("starter_mood_${mood.query.lowercase().replace(" ", "_")}")
+    ) {
+        Icon(
+            imageVector = mood.icon,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.14f),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(62.dp)
+        )
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .size(32.dp)
+                .size(34.dp)
                 .clip(CircleShape)
-                .background(palette.accent.copy(alpha = 0.9f)),
+                .background(Color.White.copy(alpha = 0.18f))
+                .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Rounded.MusicNote,
+                imageVector = mood.icon,
                 contentDescription = null,
-                tint = palette.onAccent,
-                modifier = Modifier.size(16.dp)
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Column(
+            modifier = Modifier.align(Alignment.BottomStart),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = mood.title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.2).sp
+                ),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = mood.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -740,7 +968,10 @@ fun EditorialTrackRow(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(if (isCurrent) palette.surfaceTint.copy(alpha = 0.72f) else MehfilSurfaceDark)
+            .background(
+                if (isCurrent) palette.surfaceTint.copy(alpha = 0.78f)
+                else MaterialTheme.colorScheme.surface
+            )
             .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(16.dp))
             .clickable(onClick = onRowClick)
             .padding(start = 10.dp, end = if (hasMenu) 2.dp else 10.dp, top = 8.dp, bottom = 8.dp)

@@ -195,3 +195,8 @@ enum class NavTab {
     LIBRARY,
     SETTINGS
 }
+
+enum class DisplayViewMode {
+    LIST,
+    GRID
+}

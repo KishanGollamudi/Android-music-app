@@ -74,13 +74,13 @@ fun DetailScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MehfilCanvasDark)
+            .background(MaterialTheme.colorScheme.background)
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        palette.ambientTop.copy(alpha = 0.6f),
-                        MehfilCanvasDark,
-                        MehfilCanvasDark
+                        palette.ambientTop.copy(alpha = 0.65f),
+                        MaterialTheme.colorScheme.background,
+                        MaterialTheme.colorScheme.background
                     )
                 )
             )

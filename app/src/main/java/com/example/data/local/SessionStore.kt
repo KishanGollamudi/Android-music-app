@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.DisplayViewMode
 import com.example.data.model.ListeningStats
 import com.example.data.model.LocalProfile
 import com.example.data.model.RepeatMode
@@ -33,6 +34,7 @@ class SessionStore(private val context: Context) {
         private val KEY_DISPLAY_NAME = stringPreferencesKey("auth_display_name")
         private val KEY_IS_AUTH = booleanPreferencesKey("auth_is_authenticated")
         private val KEY_THEME_ID = stringPreferencesKey("ui_theme_id")
+        private val KEY_VIEW_MODE = stringPreferencesKey("ui_view_mode")
         private val KEY_VOLUME = floatPreferencesKey("player_volume")
         private val KEY_SHUFFLE = booleanPreferencesKey("player_shuffle")
         private val KEY_REPEAT = stringPreferencesKey("player_repeat")
@@ -86,7 +88,13 @@ class SessionStore(private val context: Context) {
     }
 
     val themeFlow: Flow<AccentPreset> = context.naadaDataStore.data.map { prefs ->
-        AccentPreset.fromIdOrName(prefs[KEY_THEME_ID]) ?: AccentPreset.IRIS
+        AccentPreset.fromIdOrName(prefs[KEY_THEME_ID]) ?: AccentPreset.DYNAMIC
+    }
+
+    val viewModeFlow: Flow<DisplayViewMode> = context.naadaDataStore.data.map { prefs ->
+        runCatching {
+            DisplayViewMode.valueOf(prefs[KEY_VIEW_MODE] ?: DisplayViewMode.LIST.name)
+        }.getOrDefault(DisplayViewMode.LIST)
     }
 
     val volumeFlow: Flow<Float> = context.naadaDataStore.data.map { prefs ->
@@ -188,6 +196,12 @@ class SessionStore(private val context: Context) {
     suspend fun saveTheme(preset: AccentPreset) {
         context.naadaDataStore.edit { prefs ->
             prefs[KEY_THEME_ID] = preset.apiId
+        }
+    }
+
+    suspend fun saveViewMode(mode: DisplayViewMode) {
+        context.naadaDataStore.edit { prefs ->
+            prefs[KEY_VIEW_MODE] = mode.name
         }
     }
 

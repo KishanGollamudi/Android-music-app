@@ -1,0 +1,49 @@
+appId: com.aistudio.mehfil.krmfxq
+---
+# Launch cleanly on API 34 emulator
+- launchApp:
+    clearState: true
+    permissions:
+      all: allow
+
+# Wait for splash screen to finish; skip first-launch local onboarding if shown
+- extendedWaitUntil:
+    visible: "Skip for now|Home"
+    timeout: 30000
+- tapOn:
+    text: "Skip for now"
+    optional: true
+
+# Verify Home screen is visible
+- extendedWaitUntil:
+    visible: "Home"
+    timeout: 20000
+- assertVisible: "Home"
+
+# Open Search tab and verify Discover header
+- tapOn: "Search"
+- extendedWaitUntil:
+    visible: "Discover"
+    timeout: 15000
+- assertVisible: "Discover"
+
+# Search for "Layla"
+- tapOn:
+    id: "search_input"
+- inputText: "Layla"
+- pressKey: Enter
+- hideKeyboard
+
+# Open Library tab and verify Your Library screen
+- tapOn: "Library"
+- extendedWaitUntil:
+    visible: "Your Library"
+    timeout: 15000
+- assertVisible: "Your Library"
+
+# Return to Home tab and verify it is visible
+- tapOn: "Home"
+- extendedWaitUntil:
+    visible: "Home"
+    timeout: 15000
+- assertVisible: "Home"

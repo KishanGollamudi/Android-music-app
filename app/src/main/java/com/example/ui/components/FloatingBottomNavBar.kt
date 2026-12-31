@@ -63,15 +63,15 @@ fun FloatingBottomNavBar(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Frosted dark pill surface
+        // Frosted theme-reactive pill surface
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(66.dp)
                 .shadow(16.dp, RoundedCornerShape(26.dp), ambientColor = Color.Black, spotColor = Color.Black)
                 .clip(RoundedCornerShape(26.dp))
-                .background(Color(0xEB161821))
-                .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(26.dp))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+                .border(1.dp, palette.accent.copy(alpha = 0.16f), RoundedCornerShape(26.dp))
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly
@@ -150,7 +150,7 @@ fun FloatingBottomNavBar(
                         )
                     )
                 )
-                .border(2.dp, Color(0xFF0B0C10), CircleShape)
+                .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
                 .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onCenterClick()

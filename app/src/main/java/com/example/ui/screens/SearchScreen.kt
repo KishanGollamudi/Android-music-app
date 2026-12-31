@@ -1,9 +1,13 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,7 +46,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +58,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -94,6 +102,9 @@ fun SearchScreen(
     playbackState: PlaybackState,
     likedIds: Set<String>,
     bottomPadding: PaddingValues,
+    discoverFocusSignal: Int = 0,
+    selectedGenre: String? = null,
+    onSelectGenre: (String?) -> Unit = {},
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onDeleteRecentSearch: (String) -> Unit,
@@ -112,6 +123,12 @@ fun SearchScreen(
 ) {
     val palette = LocalSongPalette.current
     var selectedFilter by remember { mutableStateOf("All") }
+
+    LaunchedEffect(discoverFocusSignal) {
+        if (discoverFocusSignal > 0) {
+            selectedFilter = if (selectedGenre.isNullOrBlank()) "Moods" else "All"
+        }
+    }
 
     Column(
         modifier = modifier
@@ -149,8 +166,8 @@ fun SearchScreen(
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = palette.accent,
                 unfocusedBorderColor = MehfilHairlineBorder,
-                focusedContainerColor = MehfilSurfaceDark,
-                unfocusedContainerColor = MehfilSurfaceDark,
+                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
                 focusedTextColor = MehfilTextPrimary,
                 unfocusedTextColor = MehfilTextPrimary,
                 cursorColor = palette.accent
@@ -226,12 +243,65 @@ fun SearchScreen(
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = palette.accent,
                         selectedLabelColor = palette.onAccent,
-                        containerColor = MehfilSurfaceDark,
+                        containerColor = MaterialTheme.colorScheme.surface,
                         labelColor = MehfilTextSecondary
                     ),
                     border = null,
                     modifier = Modifier.height(48.dp)
                 )
+            }
+        }
+
+        // Interactive Genre Selector Chips when browsing genres/moods or viewing a genre
+        if (selectedFilter == "Moods" || !selectedGenre.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("genre_selector_row")
+            ) {
+                item(key = "genre_all") {
+                    val isSelected = selectedGenre.isNullOrBlank()
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            selectedFilter = "Moods"
+                            onSelectGenre(null)
+                        },
+                        label = { Text("All Genres", fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                        shape = CircleShape,
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = palette.accentSecondary,
+                            selectedLabelColor = palette.onAccent,
+                            containerColor = palette.surfaceTint.copy(alpha = 0.7f),
+                            labelColor = MehfilTextPrimary
+                        ),
+                        border = null,
+                        modifier = Modifier.height(48.dp).testTag("genre_chip_all")
+                    )
+                }
+                items(discoverMoods, key = { "genre_$it" }) { genre ->
+                    val isSelected = selectedGenre.equals(genre, ignoreCase = true)
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            selectedFilter = "All"
+                            onSelectGenre(genre)
+                        },
+                        label = { Text(genre, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium) },
+                        shape = CircleShape,
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = palette.accentSecondary,
+                            selectedLabelColor = palette.onAccent,
+                            containerColor = palette.surfaceTint.copy(alpha = 0.7f),
+                            labelColor = MehfilTextPrimary
+                        ),
+                        border = null,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("genre_chip_${genre.lowercase().replace(" ", "_").replace("-", "_")}")
+                    )
+                }
             }
         }
 
@@ -331,7 +401,7 @@ fun SearchScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                recentSearches.forEach { term ->
+                                recentSearches.take(3).forEach { term ->
                                     AssistChip(
                                         onClick = { onSubmitSearch(term) },
                                         label = { Text(term, color = MehfilTextPrimary) },
@@ -385,24 +455,55 @@ fun SearchScreen(
                             ) {
                                 pair.forEachIndexed { colIdx, tag ->
                                     val (c1, c2) = colors[(rowIdx * 2 + colIdx) % colors.size]
+                                    val interactionSource = remember { MutableInteractionSource() }
+                                    val pressed by interactionSource.collectIsPressedAsState()
+                                    val scale by animateFloatAsState(
+                                        targetValue = if (pressed) 0.96f else 1f,
+                                        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+                                        label = "discoverCardScale"
+                                    )
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(74.dp)
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(Brush.linearGradient(listOf(c1, c2)))
-                                            .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(18.dp))
-                                            .clickable {
-                                                selectedFilter = "All"
-                                                onSubmitSearch(tag)
+                                            .height(82.dp)
+                                            .graphicsLayer {
+                                                scaleX = scale
+                                                scaleY = scale
                                             }
-                                            .padding(horizontal = 16.dp),
-                                        contentAlignment = Alignment.CenterStart
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(
+                                                        lerp(c1, palette.accent, 0.22f),
+                                                        lerp(c2, palette.ambientMid, 0.35f)
+                                                    )
+                                                )
+                                            )
+                                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                                            .clickable(
+                                                interactionSource = interactionSource,
+                                                indication = ripple(),
+                                                onClick = {
+                                                    selectedFilter = "All"
+                                                    onSelectGenre(tag)
+                                                }
+                                            )
+                                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                                            .testTag("discover_genre_${tag.lowercase().replace(" ", "_")}"),
+                                        contentAlignment = Alignment.BottomStart
                                     ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GraphicEq,
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.16f),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(34.dp)
+                                        )
                                         Text(
                                             text = tag,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MehfilTextPrimary
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                            color = Color.White
                                         )
                                     }
                                 }

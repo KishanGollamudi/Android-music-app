@@ -22,22 +22,26 @@ data class SongPalette(
     val ambientMid: Color,
     val ambientBottom: Color,
     val surfaceTint: Color,
+    val backgroundColor: Color,
+    val surfaceColor: Color,
     val onAccent: Color,
     val isNeutralFallback: Boolean = false
 ) {
     companion object {
-        fun fallbackFor(preset: AccentPreset = AccentPreset.IRIS): SongPalette = SongPalette(
+        fun fallbackFor(preset: AccentPreset = AccentPreset.DYNAMIC): SongPalette = SongPalette(
             accent = preset.primary,
             accentSecondary = preset.secondary,
             ambientTop = preset.ambientTop,
             ambientMid = preset.ambientMid,
-            ambientBottom = MehfilCanvasDark,
+            ambientBottom = preset.canvasColor,
             surfaceTint = preset.surfaceTint,
+            backgroundColor = preset.canvasColor,
+            surfaceColor = preset.surfaceColor,
             onAccent = preset.onAccent,
-            isNeutralFallback = true
+            isNeutralFallback = preset.isDynamic
         )
 
-        val NeutralFallback = fallbackFor(AccentPreset.IRIS)
+        val NeutralFallback = fallbackFor(AccentPreset.DYNAMIC)
     }
 }
 
@@ -49,6 +53,8 @@ data class AnimatedSongColors(
     val ambientMid: Color,
     val ambientBottom: Color,
     val surfaceTint: Color,
+    val backgroundColor: Color,
+    val surfaceColor: Color,
     val onAccent: Color,
     val isNeutralFallback: Boolean
 )
@@ -61,6 +67,8 @@ val LocalSongPalette = staticCompositionLocalOf {
         ambientMid = SongPalette.NeutralFallback.ambientMid,
         ambientBottom = SongPalette.NeutralFallback.ambientBottom,
         surfaceTint = SongPalette.NeutralFallback.surfaceTint,
+        backgroundColor = SongPalette.NeutralFallback.backgroundColor,
+        surfaceColor = SongPalette.NeutralFallback.surfaceColor,
         onAccent = SongPalette.NeutralFallback.onAccent,
         isNeutralFallback = true
     )
@@ -78,7 +86,7 @@ fun MehfilTheme(
     songPalette: SongPalette = SongPalette.NeutralFallback,
     content: @Composable () -> Unit
 ) {
-    val animSpec = tween<Color>(durationMillis = 520)
+    val animSpec = tween<Color>(durationMillis = 420)
 
     val accent by animateColorAsState(songPalette.accent, animSpec, label = "accent")
     val accentSecondary by animateColorAsState(songPalette.accentSecondary, animSpec, label = "accent2")
@@ -86,6 +94,8 @@ fun MehfilTheme(
     val ambientMid by animateColorAsState(songPalette.ambientMid, animSpec, label = "ambientMid")
     val ambientBottom by animateColorAsState(songPalette.ambientBottom, animSpec, label = "ambientBottom")
     val surfaceTint by animateColorAsState(songPalette.surfaceTint, animSpec, label = "surfaceTint")
+    val backgroundColor by animateColorAsState(songPalette.backgroundColor, animSpec, label = "backgroundColor")
+    val surfaceColor by animateColorAsState(songPalette.surfaceColor, animSpec, label = "surfaceColor")
     val onAccent by animateColorAsState(songPalette.onAccent, animSpec, label = "onAccent")
 
     val animatedColors = AnimatedSongColors(
@@ -95,6 +105,8 @@ fun MehfilTheme(
         ambientMid = ambientMid,
         ambientBottom = ambientBottom,
         surfaceTint = surfaceTint,
+        backgroundColor = backgroundColor,
+        surfaceColor = surfaceColor,
         onAccent = onAccent,
         isNeutralFallback = songPalette.isNeutralFallback
     )
@@ -105,9 +117,9 @@ fun MehfilTheme(
         secondary = accentSecondary,
         onSecondary = onAccent,
         tertiary = accent,
-        background = MehfilCanvasDark,
+        background = backgroundColor,
         onBackground = MehfilTextPrimary,
-        surface = MehfilSurfaceDark,
+        surface = surfaceColor,
         onSurface = MehfilTextPrimary,
         surfaceVariant = surfaceTint,
         onSurfaceVariant = MehfilTextSecondary,

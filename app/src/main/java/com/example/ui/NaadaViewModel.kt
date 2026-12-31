@@ -7,6 +7,7 @@ import com.example.BuildConfig
 import com.example.NaadaApplication
 import com.example.data.model.AddToPlaylistResult
 import com.example.data.model.DetailCollection
+import com.example.data.model.DisplayViewMode
 import com.example.data.model.HomeShelf
 import com.example.data.model.ListeningStats
 import com.example.data.model.LocalProfile
@@ -73,7 +74,10 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val activeTheme: StateFlow<AccentPreset> = repository.themeFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccentPreset.IRIS)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccentPreset.DYNAMIC)
+
+    val viewMode: StateFlow<DisplayViewMode> = repository.viewModeFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DisplayViewMode.LIST)
 
     val recentSearches: StateFlow<List<String>> = repository.recentSearchesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -175,6 +179,15 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
     private val _showSettings = MutableStateFlow(false)
     val showSettings: StateFlow<Boolean> = _showSettings.asStateFlow()
 
+    private val _showRecentlyPlayed = MutableStateFlow(false)
+    val showRecentlyPlayed: StateFlow<Boolean> = _showRecentlyPlayed.asStateFlow()
+
+    private val _discoverFocusSignal = MutableStateFlow(0)
+    val discoverFocusSignal: StateFlow<Int> = _discoverFocusSignal.asStateFlow()
+
+    private val _selectedGenre = MutableStateFlow<String?>(null)
+    val selectedGenre: StateFlow<String?> = _selectedGenre.asStateFlow()
+
     private var searchJob: Job? = null
     private var homeJob: Job? = null
     private var lastExecutedQuery: String = ""
@@ -208,9 +221,10 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
                 if (_showSplash.value) _isWakingServer.value = true
             }
 
-            // Read local onboarding profile first (never forces cloud login).
+            // Read local onboarding profile and prune any legacy duplicate/oversized history rows.
             val profile = repository.getLocalProfile()
             _showOnboarding.value = !profile.onboarded
+            launch(Dispatchers.IO) { repository.pruneRecentHistoryOnLaunch() }
 
             // Immediately hydrate cached Home shelves while backend sync runs.
             val cached = repository.getCachedHomeShelves()
@@ -265,9 +279,49 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun searchByTag(tag: String) {
+    fun searchByTag(tag: String, asGenre: Boolean = false) {
+        _showRecentlyPlayed.value = false
+        if (asGenre) {
+            _selectedGenre.value = tag
+        } else {
+            _selectedGenre.value = null
+        }
         selectTab(NavTab.SEARCH)
-        submitSearch(tag)
+        submitSearch(tag, saveToHistory = true)
+    }
+
+    fun openDiscoverMoods(initialGenre: String? = null) {
+        _showRecentlyPlayed.value = false
+        _selectedGenre.value = initialGenre
+        if (initialGenre == null) {
+            // Clear query so the Moods & Genres browser is front and center.
+            _searchQuery.value = ""
+            lastExecutedQuery = ""
+            searchJob?.cancel()
+            _searchResults.value = SearchResults()
+            _searchError.value = null
+            _isSearching.value = false
+        }
+        _discoverFocusSignal.value = _discoverFocusSignal.value + 1
+        selectTab(NavTab.SEARCH)
+        if (!initialGenre.isNullOrBlank()) {
+            submitSearch(initialGenre, saveToHistory = true)
+        }
+    }
+
+    fun selectGenre(genre: String?) {
+        _selectedGenre.value = genre
+        if (genre.isNullOrBlank()) {
+            _searchQuery.value = ""
+            lastExecutedQuery = ""
+            searchJob?.cancel()
+            _searchResults.value = SearchResults()
+            _searchError.value = null
+            _isSearching.value = false
+            _discoverFocusSignal.value = _discoverFocusSignal.value + 1
+        } else {
+            submitSearch(genre, saveToHistory = true)
+        }
     }
 
     fun loadHome(forceRefresh: Boolean = false) {
@@ -362,7 +416,7 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
                     } else if (trimmed != lastExecutedQuery) {
                         lastExecutedQuery = trimmed
                         searchJob?.cancel()
-                        searchJob = launch { executeSearch(trimmed) }
+                        searchJob = launch { executeSearch(trimmed, saveToHistory = false) }
                     }
                 }
         }
@@ -376,10 +430,11 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
             _searchResults.value = SearchResults()
             _searchError.value = null
             _isSearching.value = false
+            _selectedGenre.value = null
         }
     }
 
-    fun submitSearch(query: String) {
+    fun submitSearch(query: String, saveToHistory: Boolean = true) {
         _searchQuery.value = query
         val trimmed = query.trim()
         searchJob?.cancel()
@@ -388,13 +443,20 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         lastExecutedQuery = trimmed
-        searchJob = viewModelScope.launch { executeSearch(trimmed) }
+        searchJob = viewModelScope.launch { executeSearch(trimmed, saveToHistory = saveToHistory) }
     }
 
-    private suspend fun executeSearch(query: String) {
+    fun recordActiveSearchIfNeeded() {
+        val trimmed = _searchQuery.value.trim()
+        if (trimmed.isNotBlank()) {
+            viewModelScope.launch { repository.recordRecentSearch(trimmed) }
+        }
+    }
+
+    private suspend fun executeSearch(query: String, saveToHistory: Boolean) {
         _isSearching.value = true
         _searchError.value = null
-        repository.search(query)
+        repository.search(query, saveToHistory = saveToHistory)
             .onSuccess { results ->
                 // Stable sort places JioSaavn Native tracks first while preserving relevance order.
                 _searchResults.value = results.copy(
@@ -564,6 +626,19 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setTheme(preset: AccentPreset) {
         viewModelScope.launch { repository.setTheme(preset) }
+    }
+
+    fun setViewMode(mode: DisplayViewMode) {
+        viewModelScope.launch { repository.setViewMode(mode) }
+    }
+
+    fun toggleViewMode() {
+        val next = if (viewMode.value == DisplayViewMode.LIST) DisplayViewMode.GRID else DisplayViewMode.LIST
+        setViewMode(next)
+    }
+
+    fun setRecentlyPlayedVisible(visible: Boolean) {
+        _showRecentlyPlayed.value = visible
     }
 
     fun clearLocalCache() {

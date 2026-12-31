@@ -34,6 +34,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -45,6 +48,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -68,13 +72,16 @@ import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.NaadaSplashScreen
 import com.example.ui.screens.NowPlayingSheet
 import com.example.ui.screens.OnboardingScreen
+import com.example.ui.screens.RecentlyPlayedScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsSheet
-import com.example.ui.theme.MehfilCanvasDark
 import com.example.ui.theme.MehfilTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val pagerTabs = listOf(NavTab.HOME, NavTab.SEARCH, NavTab.LIBRARY)
 
 class MainActivity : ComponentActivity() {
 
@@ -121,6 +128,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
     val updateBannerDismissed by viewModel.updateBannerDismissed.collectAsStateWithLifecycle()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsStateWithLifecycle()
     val activeTheme by viewModel.activeTheme.collectAsStateWithLifecycle()
+    val viewMode by viewModel.viewMode.collectAsStateWithLifecycle()
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val homeShelves by viewModel.homeShelves.collectAsStateWithLifecycle()
     val homeLoading by viewModel.homeLoading.collectAsStateWithLifecycle()
@@ -137,12 +145,38 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
     val searchError by viewModel.searchError.collectAsStateWithLifecycle()
     val nativeOnlyFilter by viewModel.nativeOnlyFilter.collectAsStateWithLifecycle()
+    val discoverFocusSignal by viewModel.discoverFocusSignal.collectAsStateWithLifecycle()
+    val selectedGenre by viewModel.selectedGenre.collectAsStateWithLifecycle()
     val detailCollection by viewModel.detailCollection.collectAsStateWithLifecycle()
     val detailLoading by viewModel.detailLoading.collectAsStateWithLifecycle()
     val detailError by viewModel.detailError.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val showNowPlaying by viewModel.showNowPlaying.collectAsStateWithLifecycle()
     val showSettings by viewModel.showSettings.collectAsStateWithLifecycle()
+    val showRecentlyPlayed by viewModel.showRecentlyPlayed.collectAsStateWithLifecycle()
+
+    val initialPage = pagerTabs.indexOf(activeTab).coerceAtLeast(0)
+    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { pagerTabs.size })
+
+    // Bidirectional sync: pager swipe -> activeTab (bottom nav highlights immediately).
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                val targetTab = pagerTabs.getOrNull(page) ?: NavTab.HOME
+                if (activeTab != targetTab && activeTab != NavTab.SETTINGS) {
+                    viewModel.selectTab(targetTab)
+                }
+            }
+    }
+
+    // Bidirectional sync: programmatic tab selection (chips, hero banner, bottom bar) -> pager scroll.
+    LaunchedEffect(activeTab) {
+        val targetPage = pagerTabs.indexOf(activeTab)
+        if (targetPage >= 0 && pagerState.currentPage != targetPage) {
+            pagerState.animateScrollToPage(targetPage)
+        }
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -261,10 +295,10 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MehfilCanvasDark)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         Scaffold(
-            containerColor = MehfilCanvasDark,
+            containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = {
                 SnackbarHost(
                     hostState = snackbarHostState,
@@ -294,20 +328,25 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                         }
 
                         FloatingBottomNavBar(
-                            activeTab = activeTab,
+                            activeTab = if (showSettings) NavTab.SETTINGS else (pagerTabs.getOrNull(pagerState.currentPage) ?: activeTab),
                             isPlaying = playbackState.isPlaying,
                             onSelectTab = { tab ->
                                 if (tab == NavTab.SETTINGS) {
                                     viewModel.setSettingsVisible(true)
                                 } else {
+                                    viewModel.setRecentlyPlayedVisible(false)
                                     viewModel.selectTab(tab)
+                                    val target = pagerTabs.indexOf(tab)
+                                    if (target >= 0) {
+                                        scope.launch { pagerState.animateScrollToPage(target) }
+                                    }
                                 }
                             },
                             onCenterClick = {
                                 if (hasMiniPlayer) {
                                     viewModel.setNowPlayingVisible(true)
                                 } else {
-                                    viewModel.searchByTag("Trending Hits")
+                                    viewModel.openDiscoverMoods()
                                 }
                             }
                         )
@@ -315,19 +354,20 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                 }
             }
         ) { innerPadding ->
+            val bottomPad = PaddingValues(bottom = innerPadding.calculateBottomPadding())
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
             ) {
-                if (hasDetailOverlay) {
-                    DetailScreen(
+                when {
+                    hasDetailOverlay -> DetailScreen(
                         collection = detailCollection,
                         isLoading = detailLoading,
                         errorMessage = detailError,
                         playbackState = playbackState,
                         likedIds = likedIds,
-                        bottomPadding = PaddingValues(bottom = innerPadding.calculateBottomPadding()),
+                        bottomPadding = bottomPad,
                         onBack = { viewModel.closeDetail() },
                         onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
                         onToggleLike = { viewModel.toggleLike(it) },
@@ -337,27 +377,57 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                         pinnedTrackIds = pinnedTrackIds,
                         onToggleOffline = { viewModel.toggleOfflinePin(it) }
                     )
-                } else {
-                    AnimatedContent(
-                        targetState = activeTab,
-                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
-                        label = "tabTransition"
-                    ) { tab ->
-                        val bottomPad = PaddingValues(bottom = innerPadding.calculateBottomPadding())
-                        when (tab) {
-                            NavTab.HOME, NavTab.SETTINGS -> HomeScreen(
+                    showRecentlyPlayed -> RecentlyPlayedScreen(
+                        recentTracks = recentTracks,
+                        playbackState = playbackState,
+                        viewMode = viewMode,
+                        bottomPadding = bottomPad,
+                        onToggleViewMode = { viewModel.toggleViewMode() },
+                        onBack = { viewModel.setRecentlyPlayedVisible(false) },
+                        onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                        onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                        onPlayNext = { viewModel.playbackController.playNext(it) },
+                        onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
+                        onAddToQueue = { viewModel.playbackController.addToQueue(it) },
+                        pinnedTrackIds = pinnedTrackIds,
+                        onToggleOffline = { viewModel.toggleOfflinePin(it) }
+                    )
+                    else -> HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 1,
+                        modifier = Modifier.fillMaxSize()
+                    ) { page ->
+                        when (pagerTabs[page]) {
+                            NavTab.HOME -> HomeScreen(
                                 shelves = homeShelves,
                                 recentTracks = recentTracks,
                                 playbackState = playbackState,
+                                viewMode = viewMode,
                                 isLoading = homeLoading,
                                 isSyncing = isSyncingHome,
                                 showStarterFallback = showStarterFallback,
                                 displayName = greetingName,
                                 bottomPadding = bottomPad,
+                                onToggleViewMode = { viewModel.toggleViewMode() },
                                 onRefresh = { viewModel.loadHome(forceRefresh = true) },
-                                onOpenSearch = { viewModel.selectTab(NavTab.SEARCH) },
+                                onOpenSearch = {
+                                    viewModel.selectTab(NavTab.SEARCH)
+                                    scope.launch { pagerState.animateScrollToPage(1) }
+                                },
+                                onOpenDiscoverMoods = { genre ->
+                                    viewModel.openDiscoverMoods(genre)
+                                    scope.launch { pagerState.animateScrollToPage(1) }
+                                },
+                                onOpenRecentlyPlayed = { viewModel.setRecentlyPlayedVisible(true) },
                                 onOpenSettings = { viewModel.setSettingsVisible(true) },
-                                onSearchTag = { tag -> viewModel.searchByTag(tag) },
+                                onSearchTag = { tag ->
+                                    viewModel.searchByTag(tag, asGenre = false)
+                                    scope.launch { pagerState.animateScrollToPage(1) }
+                                },
+                                onOpenGenre = { genre ->
+                                    viewModel.openDiscoverMoods(genre)
+                                    scope.launch { pagerState.animateScrollToPage(1) }
+                                },
                                 onCardClick = { viewModel.openCard(it) },
                                 onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
                                 onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
@@ -381,28 +451,40 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 playbackState = playbackState,
                                 likedIds = likedIds,
                                 bottomPadding = bottomPad,
+                                discoverFocusSignal = discoverFocusSignal,
+                                selectedGenre = selectedGenre,
+                                onSelectGenre = { viewModel.selectGenre(it) },
                                 onQueryChange = { viewModel.onSearchQueryChange(it) },
-                                onSubmitSearch = { viewModel.submitSearch(it) },
+                                onSubmitSearch = { viewModel.submitSearch(it, saveToHistory = true) },
                                 onDeleteRecentSearch = { viewModel.deleteRecentSearch(it) },
-                                onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
+                                onPlayTrack = { track, list ->
+                                    viewModel.recordActiveSearchIfNeeded()
+                                    viewModel.playTrack(track, list)
+                                },
                                 onToggleLike = { viewModel.toggleLike(it) },
                                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
                                 onAddToPlaylist = { viewModel.openAddToPlaylist(it) },
                                 onPlayNext = { viewModel.playbackController.playNext(it) },
                                 pinnedTrackIds = pinnedTrackIds,
                                 onToggleOffline = { viewModel.toggleOfflinePin(it) },
-                                onCardClick = { viewModel.openCard(it) },
+                                onCardClick = {
+                                    viewModel.recordActiveSearchIfNeeded()
+                                    viewModel.openCard(it)
+                                },
                                 nativeOnly = nativeOnlyFilter,
                                 onToggleNativeOnly = { viewModel.toggleNativeOnlyFilter() },
                                 onSetNativeOnly = { viewModel.setNativeOnlyFilter(it) }
                             )
-                            NavTab.LIBRARY -> LibraryScreen(
+                            NavTab.LIBRARY, NavTab.SETTINGS -> LibraryScreen(
                                 likedTracks = likedTracks,
                                 recentTracks = recentTracks,
                                 playlists = userPlaylists,
                                 playbackState = playbackState,
                                 likedIds = likedIds,
+                                viewMode = viewMode,
                                 bottomPadding = bottomPad,
+                                onToggleViewMode = { viewModel.toggleViewMode() },
+                                onOpenRecentlyPlayed = { viewModel.setRecentlyPlayedVisible(true) },
                                 onPlayTrack = { track, list -> viewModel.playTrack(track, list) },
                                 onToggleLike = { viewModel.toggleLike(it) },
                                 onAddToQueue = { viewModel.playbackController.addToQueue(it) },
@@ -414,7 +496,10 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 onRenamePlaylist = { id, name, desc -> viewModel.renamePlaylist(id, name, desc) },
                                 onDeletePlaylist = { id -> viewModel.deletePlaylist(id) },
                                 onRemoveFromPlaylist = { plId, trId -> viewModel.removeTrackFromPlaylist(plId, trId) },
-                                onSearchTag = { tag -> viewModel.searchByTag(tag) }
+                                onSearchTag = { tag ->
+                                    viewModel.searchByTag(tag, asGenre = false)
+                                    scope.launch { pagerState.animateScrollToPage(1) }
+                                }
                             )
                         }
                     }

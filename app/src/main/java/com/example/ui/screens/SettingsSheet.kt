@@ -130,7 +130,7 @@ fun SettingsSheet(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MehfilCanvasDark)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("settings_screen")
@@ -168,7 +168,7 @@ fun SettingsSheet(
             // 1. Local Profile & Listening Stats
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MehfilSurfaceDark,
+                color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(20.dp))
@@ -246,10 +246,10 @@ fun SettingsSheet(
                 }
             }
 
-            // 2. Accent Theme Selector
+            // 2. Theme Selector (Dynamic Artwork + Fixed Presets)
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MehfilSurfaceDark,
+                color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(20.dp))
@@ -264,11 +264,17 @@ fun SettingsSheet(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Accent Theme",
+                            text = "App Theme",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MehfilTextPrimary
                         )
                     }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Pick Dynamic Artwork to follow the playing song, or lock a custom theme across every screen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MehfilTextSecondary
+                    )
                     Spacer(modifier = Modifier.height(14.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         AccentPreset.entries.forEach { preset ->
@@ -276,9 +282,9 @@ fun SettingsSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(52.dp)
+                                    .height(58.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(if (selected) preset.surfaceTint else MehfilCanvasDark.copy(alpha = 0.5f))
+                                    .background(if (selected) preset.surfaceTint else MaterialTheme.colorScheme.background.copy(alpha = 0.55f))
                                     .border(
                                         width = if (selected) 1.5.dp else 1.dp,
                                         color = if (selected) preset.primary else MehfilHairlineBorder,
@@ -291,17 +297,29 @@ fun SettingsSheet(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(22.dp)
+                                        .size(26.dp)
                                         .clip(CircleShape)
-                                        .background(preset.primary)
+                                        .background(
+                                            Brush.linearGradient(listOf(preset.primary, preset.secondary))
+                                        )
+                                        .border(1.dp, MehfilHairlineBorder, CircleShape)
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Text(
-                                    text = preset.label,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = MehfilTextPrimary,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = preset.label,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MehfilTextPrimary,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = preset.description,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MehfilTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 if (selected) {
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
@@ -319,7 +337,7 @@ fun SettingsSheet(
             // 3. Offline Audio Cache
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MehfilSurfaceDark,
+                color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(20.dp))

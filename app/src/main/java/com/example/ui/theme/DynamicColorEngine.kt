@@ -23,8 +23,11 @@ class DynamicColorEngine(
 
     suspend fun extractPalette(
         artworkUrl: String?,
-        fallbackPreset: AccentPreset = AccentPreset.IRIS
+        fallbackPreset: AccentPreset = AccentPreset.DYNAMIC
     ): SongPalette {
+        if (!fallbackPreset.isDynamic) {
+            return SongPalette.fallbackFor(fallbackPreset)
+        }
         val url = artworkUrl?.trim().orEmpty()
         if (url.isBlank()) return SongPalette.fallbackFor(fallbackPreset)
         cache.get(url)?.let { return it }
@@ -67,6 +70,8 @@ class DynamicColorEngine(
         val ambientTop = deepAmbient(Color(rawAmbient), lightness = 0.25f)
         val ambientMid = deepAmbient(Color(rawAmbient), lightness = 0.13f)
         val surfaceTint = deepAmbient(Color(rawAmbient), lightness = 0.18f)
+        val canvasTint = deepAmbient(Color(rawAmbient), lightness = 0.055f)
+        val surfaceTintDark = deepAmbient(Color(rawAmbient), lightness = 0.105f)
         val onAccent = if (accent.luminance() > 0.48f) Color(0xFF12131A) else Color(0xFFF5F4FA)
 
         return SongPalette(
@@ -74,8 +79,10 @@ class DynamicColorEngine(
             accentSecondary = secondary,
             ambientTop = ambientTop,
             ambientMid = ambientMid,
-            ambientBottom = MehfilCanvasDark,
+            ambientBottom = canvasTint,
             surfaceTint = surfaceTint,
+            backgroundColor = canvasTint,
+            surfaceColor = surfaceTintDark,
             onAccent = onAccent,
             isNeutralFallback = false
         )

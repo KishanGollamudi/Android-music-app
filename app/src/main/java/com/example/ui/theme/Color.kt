@@ -15,58 +15,89 @@ val MehfilLikeActive = Color(0xFFFF5C8A)
 val MehfilError = Color(0xFFFF7A85)
 
 /**
- * Persistent soft-pastel accent themes for Naada Android.
- * Default is IRIS.
+ * Persistent themes for Naada Android.
+ * DYNAMIC adapts reactively to the currently playing song's artwork (default).
+ * Fixed presets (IRIS, MINT, CLOUD, CYBERPUNK_LAVENDER) visibly apply across the whole app.
  */
 enum class AccentPreset(
     val label: String,
+    val description: String,
     val apiId: String,
     val primary: Color,
     val secondary: Color,
     val ambientTop: Color,
     val ambientMid: Color,
     val surfaceTint: Color,
-    val onAccent: Color
+    val canvasColor: Color,
+    val surfaceColor: Color,
+    val onAccent: Color,
+    val isDynamic: Boolean = false
 ) {
-    IRIS(
-        label = "Iris",
-        apiId = "iris",
+    DYNAMIC(
+        label = "Dynamic Artwork",
+        description = "Adapts colors to the playing song",
+        apiId = "dynamic",
         primary = Color(0xFF9D8DF1),
         secondary = Color(0xFF7CE7C7),
         ambientTop = Color(0xFF252041),
         ambientMid = Color(0xFF171625),
         surfaceTint = Color(0xFF1F1D30),
+        canvasColor = Color(0xFF0B0C10),
+        surfaceColor = Color(0xFF161821),
+        onAccent = Color(0xFF100E1B),
+        isDynamic = true
+    ),
+    IRIS(
+        label = "Iris Night",
+        description = "Soft violet & mint on deep indigo",
+        apiId = "iris",
+        primary = Color(0xFF9D8DF1),
+        secondary = Color(0xFF7CE7C7),
+        ambientTop = Color(0xFF2D2357),
+        ambientMid = Color(0xFF19152E),
+        surfaceTint = Color(0xFF241F3E),
+        canvasColor = Color(0xFF0E0B1A),
+        surfaceColor = Color(0xFF19152B),
         onAccent = Color(0xFF100E1B)
     ),
     MINT(
-        label = "Mint",
+        label = "Emerald Mint",
+        description = "Fresh mint accents on deep jade",
         apiId = "mint",
-        primary = Color(0xFF7CE7C7),
-        secondary = Color(0xFFA7F3D0),
-        ambientTop = Color(0xFF143129),
-        ambientMid = Color(0xFF121C1B),
-        surfaceTint = Color(0xFF182624),
-        onAccent = Color(0xFF0E1B16)
+        primary = Color(0xFF6EE7B7),
+        secondary = Color(0xFF99F6E4),
+        ambientTop = Color(0xFF134036),
+        ambientMid = Color(0xFF0F2622),
+        surfaceTint = Color(0xFF16322C),
+        canvasColor = Color(0xFF071311),
+        surfaceColor = Color(0xFF10221E),
+        onAccent = Color(0xFF062019)
     ),
     CLOUD(
-        label = "Cloud",
+        label = "Sky Cloud",
+        description = "Crisp ice blue on midnight slate",
         apiId = "cloud",
-        primary = Color(0xFF93C5FD),
+        primary = Color(0xFF7DD3FC),
         secondary = Color(0xFFBFDBFE),
-        ambientTop = Color(0xFF192842),
-        ambientMid = Color(0xFF131824),
-        surfaceTint = Color(0xFF1A2233),
-        onAccent = Color(0xFF0F1726)
+        ambientTop = Color(0xFF173154),
+        ambientMid = Color(0xFF111D30),
+        surfaceTint = Color(0xFF182840),
+        canvasColor = Color(0xFF080F1B),
+        surfaceColor = Color(0xFF111B2D),
+        onAccent = Color(0xFF071829)
     ),
     CYBERPUNK_LAVENDER(
         label = "Cyberpunk",
+        description = "Electric orchid on plum obsidian",
         apiId = "cyberpunk-lavender",
-        primary = Color(0xFFD98BFF),
-        secondary = Color(0xFFF0ABFC),
-        ambientTop = Color(0xFF391845),
-        ambientMid = Color(0xFF1C1226),
-        surfaceTint = Color(0xFF2A1836),
-        onAccent = Color(0xFF180A21)
+        primary = Color(0xFFE879F9),
+        secondary = Color(0xFFF472B6),
+        ambientTop = Color(0xFF471856),
+        ambientMid = Color(0xFF24112E),
+        surfaceTint = Color(0xFF331840),
+        canvasColor = Color(0xFF120817),
+        surfaceColor = Color(0xFF21102A),
+        onAccent = Color(0xFF1E0726)
     );
 
     companion object {
@@ -76,7 +107,9 @@ enum class AccentPreset(
             return entries.firstOrNull {
                 it.name.lowercase().replace("_", "-") == normalized ||
                     it.apiId == normalized ||
-                    it.label.lowercase() == normalized ||
+                    it.label.lowercase().replace(" ", "-") == normalized ||
+                    (normalized.contains("dynamic") && it == DYNAMIC) ||
+                    (normalized.contains("artwork") && it == DYNAMIC) ||
                     (normalized.contains("cyber") && it == CYBERPUNK_LAVENDER) ||
                     (normalized.contains("lavender") && it == CYBERPUNK_LAVENDER) ||
                     (normalized.contains("mint") && it == MINT) ||

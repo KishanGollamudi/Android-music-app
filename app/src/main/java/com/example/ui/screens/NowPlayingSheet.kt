@@ -126,6 +126,7 @@ import com.example.ui.theme.MehfilSurfaceDark
 import com.example.ui.theme.MehfilTextMuted
 import com.example.ui.theme.MehfilTextPrimary
 import com.example.ui.theme.MehfilTextSecondary
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -829,7 +830,7 @@ fun NowPlayingSheet(
             // Collapsible Lyrics Card
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MehfilSurfaceDark.copy(alpha = 0.85f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(20.dp))
@@ -905,7 +906,7 @@ fun NowPlayingSheet(
                                     val syncedLines = playbackState.syncedLyrics
                                     val lyricsListState = rememberLazyListState()
                                     val isUserDragging by lyricsListState.interactionSource.collectIsDraggedAsState()
-                                    var lastUserScrollAtMs by remember { mutableLongStateOf(0L) }
+                                    var autoFollowPaused by remember(track.id) { mutableStateOf(false) }
 
                                     val activeIndex by remember(playbackState.positionMs, syncedLines) {
                                         derivedStateOf {
@@ -913,20 +914,32 @@ fun NowPlayingSheet(
                                         }
                                     }
 
-                                    // Detect manual user drags and briefly pause auto-scrolling.
+                                    // Pause auto-scroll while user drags, then automatically resume after 3.5s.
                                     LaunchedEffect(isUserDragging) {
                                         if (isUserDragging) {
-                                            lastUserScrollAtMs = System.currentTimeMillis()
+                                            autoFollowPaused = true
+                                        } else if (autoFollowPaused) {
+                                            delay(3500L)
+                                            autoFollowPaused = false
                                         }
                                     }
 
-                                    LaunchedEffect(activeIndex, track.id) {
-                                        if (activeIndex < 0 || isUserDragging) return@LaunchedEffect
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastUserScrollAtMs < 4000L) return@LaunchedEffect
+                                    // Smoothly center the active lyric whenever playback advances, expands, or resumes.
+                                    LaunchedEffect(activeIndex, track.id, lyricsExpanded, autoFollowPaused) {
+                                        if (!lyricsExpanded || activeIndex < 0 || autoFollowPaused || isUserDragging) {
+                                            return@LaunchedEffect
+                                        }
+                                        val viewportHeight = lyricsListState.layoutInfo.viewportSize.height
+                                        val centerOffset = if (viewportHeight > 0) {
+                                            -(viewportHeight * 0.36f).toInt()
+                                        } else {
+                                            0
+                                        }
                                         runCatching {
-                                            val target = (activeIndex - 2).coerceAtLeast(0)
-                                            lyricsListState.animateScrollToItem(index = target)
+                                            lyricsListState.animateScrollToItem(
+                                                index = activeIndex,
+                                                scrollOffset = centerOffset
+                                            )
                                         }
                                     }
 
@@ -936,13 +949,13 @@ fun NowPlayingSheet(
                                             .fillMaxWidth()
                                             .height(320.dp)
                                             .testTag("synced_lyrics_list"),
-                                        contentPadding = PaddingValues(vertical = 28.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        contentPadding = PaddingValues(vertical = 48.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                         itemsIndexed(
                                             items = syncedLines,
-                                            key = { idx, line -> "${idx}_${line.timeMs}" }
+                                            key = { idx, line -> "${track.id}_${idx}_${line.timeMs}" }
                                         ) { idx, line ->
                                             val isActive = idx == activeIndex
                                             val isPast = activeIndex >= 0 && idx < activeIndex
@@ -963,19 +976,23 @@ fun NowPlayingSheet(
                                                 },
                                                 color = when {
                                                     isActive -> palette.accent
-                                                    isPast -> MehfilTextSecondary.copy(alpha = 0.55f)
-                                                    else -> MehfilTextPrimary.copy(alpha = 0.45f)
+                                                    isPast -> MehfilTextSecondary.copy(alpha = 0.52f)
+                                                    else -> MehfilTextPrimary.copy(alpha = 0.42f)
                                                 },
                                                 textAlign = TextAlign.Center,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(
+                                                        if (isActive) palette.accent.copy(alpha = 0.12f)
+                                                        else Color.Transparent
+                                                    )
                                                     .clickable {
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        lastUserScrollAtMs = 0L
+                                                        autoFollowPaused = false
                                                         onSeek(line.timeMs)
                                                     }
-                                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
                                             )
                                         }
                                     }

@@ -130,11 +130,11 @@ fun MiniPlayerBar(
                 Brush.horizontalGradient(
                     colors = listOf(
                         palette.surfaceTint.copy(alpha = 0.96f),
-                        Color(0xF0161821)
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
                     )
                 )
             )
-            .border(1.dp, MehfilHairlineBorder, RoundedCornerShape(20.dp))
+            .border(1.dp, palette.accent.copy(alpha = 0.2f), RoundedCornerShape(20.dp))
             .pointerInput(track.id) {
                 detectHorizontalDragGestures(
                     onDragEnd = {

@@ -214,7 +214,7 @@ object NaadaJsonParser {
                 Triple("tracks", "Top Tracks", MediaItemType.TRACK),
                 Triple("songs", "Popular Songs", MediaItemType.TRACK),
                 Triple("albums", "Featured Albums", MediaItemType.ALBUM),
-                Triple("playlists", "Curated Playlists", MediaItemType.PLAYLIST),
+                Triple("playlists", "Featured Playlists", MediaItemType.PLAYLIST),
                 Triple("charts", "Top Charts", MediaItemType.PLAYLIST),
                 Triple("artists", "Artists", MediaItemType.ARTIST)
             )

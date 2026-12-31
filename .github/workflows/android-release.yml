@@ -168,9 +168,8 @@ jobs:
           target: google_apis
           profile: pixel_6
           script: |
-            APK_PATH="artifacts/apk/${{ needs.build.outputs.versioned_apk }}"
             adb wait-for-device
-            adb install -r "$APK_PATH"
+            adb install -r artifacts/apk/${{ needs.build.outputs.versioned_apk }}
             maestro test .maestro/smoke.yaml --format junit --output maestro-report.xml
 
       - name: Upload Maestro test report

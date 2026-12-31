@@ -89,6 +89,7 @@ import com.example.data.model.MediaItemType
 import com.example.data.model.PlaybackState
 import com.example.data.model.ReleaseInfo
 import com.example.data.model.Track
+import com.example.data.remote.NaadaJsonParser
 import com.example.ui.components.HomeShimmerPlaceholder
 import com.example.ui.components.NaadaArtwork
 import com.example.ui.components.NaadaWordmark
@@ -267,6 +268,26 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+        }
+
+        val hasAlbumShelf = remember(shelves) {
+            shelves.any { shelf ->
+                shelf.title.contains("album", ignoreCase = true) ||
+                    shelf.items.count { it.type == MediaItemType.ALBUM } >= 2
+            }
+        }
+        val featuredAlbums = remember(shelves, recentTracks) {
+            val explicitAlbums = shelves
+                .flatMap { it.items }
+                .filter { it.type == MediaItemType.ALBUM }
+                .distinctBy { it.id }
+            if (explicitAlbums.isNotEmpty()) {
+                explicitAlbums.take(12)
+            } else {
+                val candidateTracks = (shelves.flatMap { s -> s.items.mapNotNull { it.track } } + recentTracks)
+                    .distinctBy { it.id }
+                NaadaJsonParser.deriveFallbackCollections(candidateTracks).first
             }
         }
 
@@ -529,7 +550,27 @@ fun HomeScreen(
                 }
             }
 
-            // 6. Trending Categories / Mood Picks (upgraded gradient cards)
+            // 6. Featured Albums (derived from shelves or recent tracks when /api/home omits an album shelf)
+            if (!hasAlbumShelf && featuredAlbums.isNotEmpty()) {
+                item(key = "home_featured_albums") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SectionHeaderRow(title = "Featured Albums")
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(featuredAlbums, key = { "feat_album_${it.id}" }) { album ->
+                                EditorialShelfCard(
+                                    item = album,
+                                    onClick = { onCardClick(album) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 7. Trending Categories / Mood Picks (upgraded gradient cards)
             if (showStarterFallback || shelves.isEmpty()) {
                 item(key = "starter_mood_shelf") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

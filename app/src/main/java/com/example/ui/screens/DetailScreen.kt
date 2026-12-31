@@ -225,20 +225,41 @@ fun DetailScreen(
                 }
             }
 
-            items(collection.tracks, key = { it.id }) { track ->
-                val isCurrent = playbackState.currentTrack?.id == track.id
-                EditorialTrackRow(
-                    track = track,
-                    isCurrent = isCurrent,
-                    isPlaying = isCurrent && playbackState.isPlaying,
-                    onRowClick = { onPlayTrack(track, collection.tracks) },
-                    onPlayNext = { onPlayNext(track) },
-                    onAddToQueue = { onAddToQueue(track) },
-                    onAddToPlaylist = { onAddToPlaylist(track) },
-                    isPinnedOffline = track.id in pinnedTrackIds,
-                    onToggleOffline = { onToggleOffline(track) },
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-                )
+            if (collection.tracks.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (collection.type == MediaItemType.ARTIST) {
+                                "No tracks found for this artist yet."
+                            } else {
+                                "No tracks available in this collection yet."
+                            },
+                            color = MehfilTextSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                items(collection.tracks, key = { it.id }) { track ->
+                    val isCurrent = playbackState.currentTrack?.id == track.id
+                    EditorialTrackRow(
+                        track = track,
+                        isCurrent = isCurrent,
+                        isPlaying = isCurrent && playbackState.isPlaying,
+                        onRowClick = { onPlayTrack(track, collection.tracks) },
+                        onPlayNext = { onPlayNext(track) },
+                        onAddToQueue = { onAddToQueue(track) },
+                        onAddToPlaylist = { onAddToPlaylist(track) },
+                        isPinnedOffline = track.id in pinnedTrackIds,
+                        onToggleOffline = { onToggleOffline(track) },
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                    )
+                }
             }
         }
     }

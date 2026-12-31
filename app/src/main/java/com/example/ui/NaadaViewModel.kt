@@ -489,6 +489,38 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
         _nativeOnlyFilter.value = enabled
     }
 
+    /**
+     * Ensures the Albums or Artists search tabs trigger a fresh NewPipe/fallback lookup if
+     * the user opens them while the current query's list is still empty.
+     */
+    fun ensureSearchTabPopulated(tab: String) {
+        val currentQuery = _searchQuery.value.trim()
+        if (currentQuery.isBlank() || _isSearching.value) return
+        val current = _searchResults.value
+        when (tab) {
+            "Albums" -> if (current.albums.isEmpty()) {
+                viewModelScope.launch {
+                    _isSearching.value = true
+                    val albums = repository.searchAlbums(currentQuery)
+                    if (_searchQuery.value.trim().equals(currentQuery, ignoreCase = true) && albums.isNotEmpty()) {
+                        _searchResults.value = _searchResults.value.copy(albums = albums)
+                    }
+                    _isSearching.value = false
+                }
+            }
+            "Artists" -> if (current.artists.isEmpty()) {
+                viewModelScope.launch {
+                    _isSearching.value = true
+                    val artists = repository.searchArtists(currentQuery)
+                    if (_searchQuery.value.trim().equals(currentQuery, ignoreCase = true) && artists.isNotEmpty()) {
+                        _searchResults.value = _searchResults.value.copy(artists = artists)
+                    }
+                    _isSearching.value = false
+                }
+            }
+        }
+    }
+
     fun openCard(item: MediaCardItem) {
         when (item.type) {
             MediaItemType.TRACK -> item.track?.let { playTrack(it) }
@@ -498,8 +530,16 @@ class NaadaViewModel(application: Application) : AndroidViewModel(application) {
                     _detailError.value = null
                     _detailLoading.value = true
                     val result = when (item.type) {
-                        MediaItemType.ALBUM -> repository.fetchAlbum(item.id)
-                        MediaItemType.PLAYLIST -> repository.fetchPlaylist(item.id)
+                        MediaItemType.ALBUM -> repository.fetchAlbum(
+                            id = item.id,
+                            fallbackTitle = item.title,
+                            fallbackArtworkUrl = item.artworkUrl
+                        )
+                        MediaItemType.PLAYLIST -> repository.fetchPlaylist(
+                            id = item.id,
+                            fallbackTitle = item.title,
+                            fallbackArtworkUrl = item.artworkUrl
+                        )
                         MediaItemType.ARTIST -> repository.fetchArtist(
                             id = item.id,
                             fallbackName = item.title,

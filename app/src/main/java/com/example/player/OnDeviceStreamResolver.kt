@@ -1,9 +1,15 @@
 package com.example.player
 
 import android.util.Log
+import com.example.data.model.MediaCardItem
+import com.example.data.model.MediaItemType
+import com.example.data.model.SearchResults
 import com.example.data.model.Track
+import com.example.data.remote.NaadaJsonParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -11,11 +17,14 @@ import okhttp3.Request as OkHttpRequest
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request as NewPipeRequest
 import org.schabi.newpipe.extractor.downloader.Response as NewPipeResponse
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -296,47 +305,196 @@ class OnDeviceStreamResolver(
     }
 
     /**
-     * Performs an unauthenticated on-device YouTube track search via NewPipeExtractor
-     * as a fallback when the backend Search API is unavailable or returns 401.
+     * Searches YouTube playlists/jukeboxes via NewPipeExtractor using the `playlists` content
+     * filter so album/collection cards are populated even when video results lack album tags.
      */
-    suspend fun searchTracks(query: String, limit: Int = 20): Result<List<Track>> =
+    suspend fun searchAlbums(query: String, limit: Int = 12): Result<List<MediaCardItem>> =
         withContext(Dispatchers.IO) {
             val trimmed = query.trim()
             if (trimmed.isBlank()) return@withContext Result.success(emptyList())
             try {
                 ensureInitialized()
-                val searchExtractor = ServiceList.YouTube.getSearchExtractor(trimmed)
-                searchExtractor.fetchPage()
+                val collected = linkedMapOf<String, MediaCardItem>()
+
+                // 1. Primary: YouTube search filtered to playlists.
+                runCatching {
+                    val extractor = ServiceList.YouTube.getSearchExtractor(
+                        trimmed,
+                        listOf("playlists"),
+                        ""
+                    )
+                    extractor.fetchPage()
+                    extractor.initialPage.items
+                        .filterIsInstance<PlaylistInfoItem>()
+                        .forEach { item ->
+                            playlistItemToCard(item, forceAlbum = true)?.let { card ->
+                                collected.putIfAbsent(card.id, card)
+                            }
+                        }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "YouTube playlist filter search failed for '$trimmed': ${err.message}")
+                }
                 coroutineContext.ensureActive()
 
-                val tracks = searchExtractor.initialPage.items
-                    .filterIsInstance<StreamInfoItem>()
-                    .filter { it.url.isNotBlank() }
-                    .filter { it.streamType != StreamType.LIVE_STREAM && it.streamType != StreamType.AUDIO_LIVE_STREAM }
-                    .mapNotNull { item ->
-                        val videoId = extractYouTubeVideoId(item.url) ?: return@mapNotNull null
-                        val title = item.name.orEmpty().trim()
-                        if (title.isBlank()) return@mapNotNull null
-                        val artwork = item.thumbnails
-                            .maxByOrNull { it.width * it.height }
-                            ?.url
-                            .orEmpty()
-                            .ifBlank { item.thumbnails.lastOrNull()?.url.orEmpty() }
-                        Track(
-                            id = videoId,
-                            title = title,
-                            artist = item.uploaderName.orEmpty().trim().ifBlank { "YouTube" },
-                            album = "",
-                            artworkUrl = artwork,
-                            durationMs = item.duration.coerceAtLeast(0L) * 1000L,
-                            source = "youtube"
+                // 2. Secondary: query with "album" / "jukebox" if filtered search returned nothing.
+                if (collected.isEmpty()) {
+                    for (suffix in listOf("album", "jukebox")) {
+                        coroutineContext.ensureActive()
+                        runCatching {
+                            val extractor = ServiceList.YouTube.getSearchExtractor("$trimmed $suffix")
+                            extractor.fetchPage()
+                            extractor.initialPage.items
+                                .filterIsInstance<PlaylistInfoItem>()
+                                .forEach { item ->
+                                    playlistItemToCard(item, forceAlbum = true)?.let { card ->
+                                        collected.putIfAbsent(card.id, card)
+                                    }
+                                }
+                        }.onFailure { err ->
+                            if (err is CancellationException) throw err
+                            Log.w(TAG, "YouTube '$suffix' search failed for '$trimmed': ${err.message}")
+                        }
+                        if (collected.isNotEmpty()) break
+                    }
+                }
+
+                val albums = collected.values.take(limit)
+                Log.d(TAG, "source=ON_DEVICE_NEWPIPE_ALBUMS query='$trimmed' count=${albums.size}")
+                Result.success(albums)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "source=ON_DEVICE_NEWPIPE_ALBUMS failed query='$trimmed' err=${t.message}")
+                Result.failure(t)
+            }
+        }
+
+    /**
+     * Searches YouTube channels via NewPipeExtractor using the `channels` content filter
+     * so Artist cards are populated even when the primary backend is offline/empty.
+     */
+    suspend fun searchArtists(query: String, limit: Int = 12): Result<List<MediaCardItem>> =
+        withContext(Dispatchers.IO) {
+            val trimmed = query.trim()
+            if (trimmed.isBlank()) return@withContext Result.success(emptyList())
+            try {
+                ensureInitialized()
+                val collected = linkedMapOf<String, MediaCardItem>()
+                val extractor = ServiceList.YouTube.getSearchExtractor(
+                    trimmed,
+                    listOf("channels"),
+                    ""
+                )
+                extractor.fetchPage()
+                coroutineContext.ensureActive()
+
+                extractor.initialPage.items
+                    .filterIsInstance<ChannelInfoItem>()
+                    .forEach { item ->
+                        channelItemToCard(item)?.let { card ->
+                            collected.putIfAbsent(card.title.lowercase(), card)
+                        }
+                    }
+
+                val artists = collected.values.take(limit)
+                Log.d(TAG, "source=ON_DEVICE_NEWPIPE_ARTISTS query='$trimmed' count=${artists.size}")
+                Result.success(artists)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "source=ON_DEVICE_NEWPIPE_ARTISTS failed query='$trimmed' err=${t.message}")
+                Result.failure(t)
+            }
+        }
+
+    /**
+     * Performs an unauthenticated on-device YouTube search via NewPipeExtractor returning
+     * songs, albums (playlists), AND artists (channels) in parallel.
+     */
+    suspend fun searchAll(query: String, limit: Int = 20): Result<SearchResults> =
+        withContext(Dispatchers.IO) {
+            val trimmed = query.trim()
+            if (trimmed.isBlank()) return@withContext Result.success(SearchResults())
+            try {
+                ensureInitialized()
+                val (tracks, inlineAlbums, inlinePlaylists, inlineArtists, filteredAlbums, filteredArtists) =
+                    coroutineScope {
+                        val tracksDeferred = async {
+                            runCatching {
+                                val searchExtractor = ServiceList.YouTube.getSearchExtractor(trimmed)
+                                searchExtractor.fetchPage()
+                                searchExtractor.initialPage.items
+                            }.onFailure { err ->
+                                if (err is CancellationException) throw err
+                                Log.w(TAG, "YouTube main search failed for '$trimmed': ${err.message}")
+                            }.getOrDefault(emptyList())
+                        }
+                        val albumsDeferred = async {
+                            searchAlbums(trimmed, limit = 12).getOrDefault(emptyList())
+                        }
+                        val artistsDeferred = async {
+                            searchArtists(trimmed, limit = 12).getOrDefault(emptyList())
+                        }
+
+                        val items = tracksDeferred.await()
+                        val trackList = items
+                            .filterIsInstance<StreamInfoItem>()
+                            .filter { it.url.isNotBlank() }
+                            .filter { it.streamType != StreamType.LIVE_STREAM && it.streamType != StreamType.AUDIO_LIVE_STREAM }
+                            .mapNotNull(::streamItemToTrack)
+                            .distinctBy { it.id }
+                            .take(limit)
+
+                        val playlistCards = items
+                            .filterIsInstance<PlaylistInfoItem>()
+                            .mapNotNull { playlistItemToCard(it, forceAlbum = false) }
+                            .distinctBy { it.id }
+
+                        val channelCards = items
+                            .filterIsInstance<ChannelInfoItem>()
+                            .mapNotNull(::channelItemToCard)
+                            .distinctBy { it.title.lowercase() }
+
+                        SearchBundle(
+                            tracks = trackList,
+                            inlineAlbums = playlistCards.filter { it.type == MediaItemType.ALBUM },
+                            inlinePlaylists = playlistCards.filter { it.type == MediaItemType.PLAYLIST },
+                            inlineArtists = channelCards,
+                            filteredAlbums = albumsDeferred.await(),
+                            filteredArtists = artistsDeferred.await()
                         )
                     }
-                    .distinctBy { it.id }
-                    .take(limit)
 
-                Log.d(TAG, "source=ON_DEVICE_NEWPIPE_SEARCH query='$trimmed' results=${tracks.size}")
-                Result.success(tracks)
+                val mergedAlbums = (filteredAlbums + inlineAlbums + inlinePlaylists)
+                    .distinctBy { it.id }
+                    .take(12)
+                val mergedArtists = (filteredArtists + inlineArtists)
+                    .distinctBy { it.title.lowercase() }
+                    .take(12)
+
+                val (albums, artists) = NaadaJsonParser.deriveFallbackCollections(
+                    tracks = tracks,
+                    existingAlbums = mergedAlbums,
+                    existingArtists = mergedArtists,
+                    query = trimmed
+                )
+
+                val results = SearchResults(
+                    tracks = tracks,
+                    albums = albums,
+                    artists = artists,
+                    playlists = inlinePlaylists.take(12)
+                )
+                Log.d(
+                    TAG,
+                    "source=ON_DEVICE_NEWPIPE_SEARCH query='$trimmed' tracks=${results.tracks.size} albums=${results.albums.size} artists=${results.artists.size} playlists=${results.playlists.size}"
+                )
+                if (results.isEmpty) {
+                    Result.failure(IOException("No YouTube results found for '$trimmed'"))
+                } else {
+                    Result.success(results)
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -344,6 +502,107 @@ class OnDeviceStreamResolver(
                 Result.failure(t)
             }
         }
+
+    private data class SearchBundle(
+        val tracks: List<Track>,
+        val inlineAlbums: List<MediaCardItem>,
+        val inlinePlaylists: List<MediaCardItem>,
+        val inlineArtists: List<MediaCardItem>,
+        val filteredAlbums: List<MediaCardItem>,
+        val filteredArtists: List<MediaCardItem>
+    )
+
+    private fun playlistItemToCard(item: PlaylistInfoItem, forceAlbum: Boolean): MediaCardItem? {
+        if (item.url.isBlank() || item.name.isBlank()) return null
+        val artwork = item.thumbnails
+            .maxByOrNull { it.width * it.height }
+            ?.url
+            .orEmpty()
+            .ifBlank { item.thumbnails.lastOrNull()?.url.orEmpty() }
+        val uploader = item.uploaderName.orEmpty().trim()
+        val isAlbum = forceAlbum ||
+            uploader.contains(" - Topic", ignoreCase = true) ||
+            item.name.contains("album", ignoreCase = true) ||
+            item.streamCount in 1..22
+        return MediaCardItem(
+            id = "${NaadaJsonParser.YOUTUBE_PLAYLIST_PREFIX}${item.url}",
+            title = item.name.trim(),
+            subtitle = uploader.replace(Regex("(?i)\\s*-\\s*topic$"), "").trim()
+                .ifBlank { if (isAlbum) "Album" else "Playlist" },
+            artworkUrl = artwork,
+            type = if (isAlbum) MediaItemType.ALBUM else MediaItemType.PLAYLIST
+        )
+    }
+
+    private fun channelItemToCard(item: ChannelInfoItem): MediaCardItem? {
+        if (item.url.isBlank() || item.name.isBlank()) return null
+        val artwork = item.thumbnails
+            .maxByOrNull { it.width * it.height }
+            ?.url
+            .orEmpty()
+            .ifBlank { item.thumbnails.lastOrNull()?.url.orEmpty() }
+        val cleanName = item.name.trim()
+            .replace(Regex("(?i)\\s*-\\s*topic$"), "")
+            .trim()
+        return MediaCardItem(
+            id = "${NaadaJsonParser.YOUTUBE_CHANNEL_PREFIX}${item.url}",
+            title = cleanName.ifBlank { item.name.trim() },
+            subtitle = "Artist",
+            artworkUrl = artwork,
+            type = MediaItemType.ARTIST
+        )
+    }
+
+    /**
+     * Performs an unauthenticated on-device YouTube track search via NewPipeExtractor
+     * as a fallback when the backend Search API is unavailable or returns 401.
+     */
+    suspend fun searchTracks(query: String, limit: Int = 20): Result<List<Track>> =
+        searchAll(query, limit).map { it.tracks }
+
+    /**
+     * Loads tracks belonging to a YouTube playlist/album URL returned by [searchAll].
+     */
+    suspend fun fetchPlaylistTracks(playlistUrl: String, limit: Int = 30): Result<List<Track>> =
+        withContext(Dispatchers.IO) {
+            try {
+                ensureInitialized()
+                val info = PlaylistInfo.getInfo(ServiceList.YouTube, playlistUrl)
+                coroutineContext.ensureActive()
+                val tracks = info.relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+                    .filter { it.url.isNotBlank() }
+                    .mapNotNull(::streamItemToTrack)
+                    .distinctBy { it.id }
+                    .take(limit)
+                Result.success(tracks)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "source=ON_DEVICE_NEWPIPE_PLAYLIST failed url='$playlistUrl' err=${t.message}")
+                Result.failure(t)
+            }
+        }
+
+    private fun streamItemToTrack(item: StreamInfoItem): Track? {
+        val videoId = extractYouTubeVideoId(item.url) ?: return null
+        val title = item.name.orEmpty().trim()
+        if (title.isBlank()) return null
+        val artwork = item.thumbnails
+            .maxByOrNull { it.width * it.height }
+            ?.url
+            .orEmpty()
+            .ifBlank { item.thumbnails.lastOrNull()?.url.orEmpty() }
+        return Track(
+            id = videoId,
+            title = title,
+            artist = item.uploaderName.orEmpty().trim().ifBlank { "YouTube" },
+            album = "",
+            artworkUrl = artwork,
+            durationMs = item.duration.coerceAtLeast(0L) * 1000L,
+            source = "youtube"
+        )
+    }
 
     private fun extractYouTubeVideoId(url: String): String? {
         YOUTUBE_V_PARAM.find(url)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { return it }

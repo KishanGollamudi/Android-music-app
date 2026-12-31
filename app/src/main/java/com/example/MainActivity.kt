@@ -454,6 +454,7 @@ private fun NaadaAppRoot(viewModel: NaadaViewModel) {
                                 discoverFocusSignal = discoverFocusSignal,
                                 selectedGenre = selectedGenre,
                                 onSelectGenre = { viewModel.selectGenre(it) },
+                                onSearchTabSelected = { viewModel.ensureSearchTabPopulated(it) },
                                 onQueryChange = { viewModel.onSearchQueryChange(it) },
                                 onSubmitSearch = { viewModel.submitSearch(it, saveToHistory = true) },
                                 onDeleteRecentSearch = { viewModel.deleteRecentSearch(it) },

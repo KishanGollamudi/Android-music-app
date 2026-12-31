@@ -132,23 +132,42 @@ object NaadaJsonParser {
     }
 
     private fun parseCardItem(obj: JSONObject, defaultType: MediaItemType?, baseUrl: String): MediaCardItem? {
-        val id = obj.optString("id").ifBlank { obj.optString("listid") }
-        if (id.isBlank()) return null
-        val title = unescapeHtml(obj.optString("title").ifBlank { obj.optString("name") })
-        if (title.isBlank()) return null
         val rawType = obj.optString("type").lowercase()
         val type = when {
             defaultType != null -> defaultType
             rawType.contains("album") -> MediaItemType.ALBUM
             rawType.contains("playlist") || rawType.contains("mix") -> MediaItemType.PLAYLIST
-            rawType.contains("artist") -> MediaItemType.ARTIST
+            rawType.contains("artist") || rawType.contains("channel") -> MediaItemType.ARTIST
             else -> MediaItemType.TRACK
         }
+        val title = unescapeHtml(
+            obj.optString("title")
+                .ifBlank { obj.optString("name") }
+                .ifBlank { if (type == MediaItemType.ALBUM) obj.optString("album") else "" }
+                .ifBlank { if (type == MediaItemType.ARTIST) obj.optString("artist") else "" }
+        )
+        if (title.isBlank()) return null
+        val id = obj.optString("id")
+            .ifBlank { obj.optString("listid") }
+            .ifBlank { obj.optString("albumId") }
+            .ifBlank { obj.optString("artistId") }
+            .ifBlank { obj.optString("playlistId") }
+            .ifBlank { obj.optString("browseId") }
+            .ifBlank {
+                when (type) {
+                    MediaItemType.ALBUM -> "$DERIVED_ALBUM_PREFIX${normalizeKey(title)}"
+                    MediaItemType.ARTIST -> "$DERIVED_ARTIST_PREFIX${normalizeKey(title)}"
+                    else -> ""
+                }
+            }
+        if (id.isBlank()) return null
         val subtitle = when (type) {
             MediaItemType.TRACK -> extractArtists(obj)
-            MediaItemType.ALBUM -> unescapeHtml(obj.optString("subtitle")).ifBlank { extractArtists(obj) }
+            MediaItemType.ALBUM -> unescapeHtml(obj.optString("subtitle")).ifBlank {
+                extractArtists(obj).takeUnless { it == "Unknown Artist" }.orEmpty().ifBlank { "Album" }
+            }
             MediaItemType.PLAYLIST -> unescapeHtml(obj.optString("subtitle").ifBlank { obj.optString("description") }).ifBlank { "Playlist" }
-            MediaItemType.ARTIST -> "Artist"
+            MediaItemType.ARTIST -> unescapeHtml(obj.optString("subtitle")).ifBlank { "Artist" }
         }
         val artwork = extractImage(obj, baseUrl)
         val track = if (type == MediaItemType.TRACK) parseTrack(obj, baseUrl) else null
@@ -231,6 +250,263 @@ object NaadaJsonParser {
         return shelves
     }
 
+    const val DERIVED_ALBUM_PREFIX = "derived_album:"
+    const val DERIVED_ARTIST_PREFIX = "derived_artist:"
+    const val YOUTUBE_PLAYLIST_PREFIX = "yt_pl:"
+    const val YOUTUBE_CHANNEL_PREFIX = "yt_ch:"
+
+    private val PLACEHOLDER_NAMES = setOf(
+        "unknown",
+        "unknown artist",
+        "youtube",
+        "various artists",
+        "various",
+        "single",
+        "collection",
+        "artist",
+        "album"
+    )
+
+    private fun normalizeKey(raw: String): String =
+        raw.trim().lowercase().replace(Regex("\\s+"), " ")
+
+    private fun isValidDerivedName(raw: String): Boolean {
+        val cleaned = raw.trim()
+        if (cleaned.length < 2) return false
+        val lower = cleaned.lowercase()
+        return lower !in PLACEHOLDER_NAMES && !lower.endsWith(" - topic")
+    }
+
+    /**
+     * Extracts a probable movie/album name from a YouTube-style song title when `track.album`
+     * is blank (e.g., `(From "They Call Him OG")` or `"They Call Him OG - Firestorm"`).
+     */
+    fun extractAlbumFromTitle(rawTitle: String): String {
+        val trimmed = rawTitle.trim()
+        if (trimmed.isBlank()) return ""
+
+        // 1. Explicit `(From "Movie Name")` / `[From 'Movie Name']`
+        FROM_QUOTED_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+            ?.trim()
+            ?.takeIf { isValidDerivedAlbumCue(it) }
+            ?.let { return it }
+
+        // 2. Explicit `(From Movie Name)`
+        FROM_UNQUOTED_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+            ?.trim()
+            ?.takeIf { isValidDerivedAlbumCue(it) }
+            ?.let { return it }
+
+        // 3. Pipe segments (`Song | Movie | Artist`) — skip noise tags like Official Video
+        val pipeParts = trimmed.split('|', '•')
+            .map { stripBracketNoise(it) }
+            .filter { it.isNotBlank() && !isNoiseSegment(it) }
+        if (pipeParts.size >= 2) {
+            // If the first part looks like a song title containing " - ", prefer its prefix below.
+            val candidate = pipeParts.drop(1).firstOrNull { isValidDerivedAlbumCue(it) }
+            if (candidate != null) return candidate
+        }
+
+        // 4. Dash-separated title (`They Call Him OG - Firestorm Lyric Video`)
+        val dashParts = trimmed.split(Regex("\\s+[-–—]\\s+"))
+            .map { stripBracketNoise(it) }
+            .filter { it.isNotBlank() && !isNoiseSegment(it) }
+        if (dashParts.size >= 2) {
+            val lead = dashParts.first()
+            if (isValidDerivedAlbumCue(lead)) return lead
+        }
+
+        return ""
+    }
+
+    private fun stripBracketNoise(raw: String): String =
+        raw.replace(BRACKET_NOISE_REGEX, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trim('-', '–', '—', '|', '•', ':', ',')
+            .trim()
+
+    private fun isNoiseSegment(raw: String): Boolean {
+        val lower = raw.trim().lowercase()
+        if (lower.length < 2) return true
+        return NOISE_SEGMENT_TERMS.any { term -> lower == term || lower.startsWith("$term ") || lower.endsWith(" $term") }
+    }
+
+    private fun isValidDerivedAlbumCue(raw: String): Boolean {
+        val cleaned = raw.trim()
+        if (cleaned.length < 2 || cleaned.length > 60) return false
+        if (cleaned.lowercase() in PLACEHOLDER_NAMES) return false
+        return !isNoiseSegment(cleaned)
+    }
+
+    /**
+     * Derives fallback Album and Artist cards from track metadata when an endpoint omits
+     * dedicated album/artist sections — including YouTube video results with blank `album`.
+     * Preserves existing non-empty lists untouched.
+     */
+    fun deriveFallbackCollections(
+        tracks: List<Track>,
+        existingAlbums: List<MediaCardItem> = emptyList(),
+        existingArtists: List<MediaCardItem> = emptyList(),
+        query: String = "",
+        limit: Int = 12
+    ): Pair<List<MediaCardItem>, List<MediaCardItem>> {
+        val resolvedAlbums = if (existingAlbums.isNotEmpty()) {
+            existingAlbums
+        } else {
+            val seen = linkedMapOf<String, MediaCardItem>()
+            for (track in tracks) {
+                val rawAlbum = track.album.trim().takeIf { isValidDerivedName(it) }
+                    ?: extractAlbumFromTitle(track.title)
+                if (!isValidDerivedName(rawAlbum)) continue
+                val key = normalizeKey(rawAlbum)
+                val existing = seen[key]
+                if (existing == null) {
+                    val subtitle = track.artist.trim()
+                        .takeIf { it.isNotBlank() && it.lowercase() !in PLACEHOLDER_NAMES }
+                        ?: "Album"
+                    seen[key] = MediaCardItem(
+                        id = "$DERIVED_ALBUM_PREFIX$key",
+                        title = rawAlbum,
+                        subtitle = subtitle,
+                        artworkUrl = track.artworkUrl,
+                        type = MediaItemType.ALBUM
+                    )
+                    if (seen.size >= limit) break
+                } else if (existing.artworkUrl.isBlank() && track.artworkUrl.isNotBlank()) {
+                    seen[key] = existing.copy(artworkUrl = track.artworkUrl)
+                }
+            }
+            // Final guarantee: if songs exist but no album cue could be extracted, surface a
+            // synthetic query-based collection card so the Albums tab is never blank.
+            if (seen.isEmpty() && tracks.isNotEmpty()) {
+                val cleanQuery = query.trim().replace(Regex("\\s+"), " ")
+                val collectionTitle = if (cleanQuery.isNotBlank()) {
+                    val titled = cleanQuery.split(" ").joinToString(" ") { word ->
+                        word.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+                    }
+                    "$titled — Top Hits"
+                } else {
+                    "Top Hits"
+                }
+                val artwork = tracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty()
+                val subtitle = "${tracks.size} song${if (tracks.size == 1) "" else "s"}"
+                val key = normalizeKey(cleanQuery.ifBlank { "top hits" })
+                seen[key] = MediaCardItem(
+                    id = "$DERIVED_ALBUM_PREFIX$SYNTHETIC_COLLECTION_TAG$key",
+                    title = collectionTitle,
+                    subtitle = subtitle,
+                    artworkUrl = artwork,
+                    type = MediaItemType.ALBUM
+                )
+            }
+            seen.values.toList()
+        }
+
+        val resolvedArtists = if (existingArtists.isNotEmpty()) {
+            existingArtists
+        } else {
+            val seen = linkedMapOf<String, MediaCardItem>()
+            for (track in tracks) {
+                val candidates = track.artist
+                    .split(",", "&", " feat. ", " ft. ", " featuring ", " x ")
+                    .map { it.trim().replace(Regex("(?i)\\s*-\\s*topic$"), "").trim() }
+                    .filter { isValidDerivedName(it) }
+                for (name in candidates) {
+                    val key = normalizeKey(name)
+                    val existing = seen[key]
+                    if (existing == null) {
+                        seen[key] = MediaCardItem(
+                            id = "$DERIVED_ARTIST_PREFIX$key",
+                            title = name,
+                            subtitle = "Artist",
+                            artworkUrl = track.artworkUrl,
+                            type = MediaItemType.ARTIST
+                        )
+                        if (seen.size >= limit) break
+                    } else if (existing.artworkUrl.isBlank() && track.artworkUrl.isNotBlank()) {
+                        seen[key] = existing.copy(artworkUrl = track.artworkUrl)
+                    }
+                }
+                if (seen.size >= limit) break
+            }
+            // Fallback for YouTube uploads whose channel name was filtered as generic placeholder
+            if (seen.isEmpty()) {
+                for (track in tracks) {
+                    val raw = track.artist.trim().replace(Regex("(?i)\\s*-\\s*topic$"), "").trim()
+                    if (raw.isBlank() || raw.lowercase() in setOf("unknown", "unknown artist")) continue
+                    val key = normalizeKey(raw)
+                    if (!seen.containsKey(key)) {
+                        seen[key] = MediaCardItem(
+                            id = "$DERIVED_ARTIST_PREFIX$key",
+                            title = raw,
+                            subtitle = "Artist",
+                            artworkUrl = track.artworkUrl,
+                            type = MediaItemType.ARTIST
+                        )
+                        if (seen.size >= limit) break
+                    }
+                }
+            }
+            seen.values.toList()
+        }
+
+        return resolvedAlbums to resolvedArtists
+    }
+
+    /**
+     * Resolves the tracks belonging to a derived Album or Artist card so DetailScreen opens
+     * with playable songs immediately instead of showing an empty tracklist.
+     */
+    fun matchTracksForDerivedCollection(tracks: List<Track>, card: MediaCardItem): List<Track> {
+        if (tracks.isEmpty()) return emptyList()
+        if (card.id.contains(SYNTHETIC_COLLECTION_TAG)) {
+            return tracks
+        }
+        val key = normalizeKey(card.title)
+        val matched = when (card.type) {
+            MediaItemType.ALBUM -> tracks.filter { track ->
+                normalizeKey(track.album) == key ||
+                    track.album.contains(card.title, ignoreCase = true) ||
+                    normalizeKey(extractAlbumFromTitle(track.title)) == key ||
+                    track.title.contains(card.title, ignoreCase = true)
+            }
+            MediaItemType.ARTIST -> tracks.filter { track ->
+                track.artist.contains(card.title, ignoreCase = true) ||
+                    track.title.contains(card.title, ignoreCase = true)
+            }
+            else -> tracks
+        }
+        return matched.ifEmpty { tracks }
+    }
+
+    private const val SYNTHETIC_COLLECTION_TAG = "top_hits:"
+    private val FROM_QUOTED_REGEX = Regex("""(?i)\bfrom\s+["“‘']([^"”’']{2,60})["”’']""")
+    private val FROM_UNQUOTED_REGEX = Regex("""(?i)[\(\[]\s*from\s+([^\)\]]{2,60})[\)\]]""")
+    private val BRACKET_NOISE_REGEX = Regex("""(?i)[\(\[]\s*(?:official\s*(?:music\s*)?(?:video|audio)|lyric(?:al)?\s*video|full\s*(?:video\s*)?song|video\s*song|audio\s*song|hd|4k|8d|lyrics?)\s*[\)\]]""")
+    private val NOISE_SEGMENT_TERMS = setOf(
+        "official video",
+        "official audio",
+        "official music video",
+        "official lyric video",
+        "lyric video",
+        "lyrical video",
+        "full song",
+        "full video",
+        "video song",
+        "audio song",
+        "full audio",
+        "hd",
+        "4k",
+        "lyrics",
+        "teaser",
+        "promo",
+        "trailer",
+        "jukebox",
+        "theme",
+        "bgm"
+    )
+
     fun parseSearchResults(body: String, baseUrl: String = SessionStore.DEFAULT_BASE_URL): SearchResults {
         val trimmed = body.trim()
         if (trimmed.startsWith("[")) {
@@ -238,7 +514,8 @@ object NaadaJsonParser {
             val tracks = (0 until arr.length()).mapNotNull { i ->
                 arr.optJSONObject(i)?.let { parseTrack(it, baseUrl) }
             }
-            return SearchResults(tracks = tracks)
+            val (albums, artists) = deriveFallbackCollections(tracks)
+            return SearchResults(tracks = tracks, albums = albums, artists = artists)
         }
         val root = JSONObject(trimmed)
         val container = root.optJSONObject("results") ?: root.optJSONObject("data") ?: root
@@ -251,24 +528,29 @@ object NaadaJsonParser {
             if (arr == null) emptyList()
             else (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { parseCardItem(it, type, baseUrl) } }
 
-        val tracks = parseTracksArray(
-            container.optJSONArray("tracks")
-                ?: container.optJSONArray("songs")
-                ?: container.optJSONArray("items")
-                ?: container.optJSONObject("songs")?.optJSONArray("results")
-        )
-        val albums = parseCardsArray(
-            container.optJSONArray("albums") ?: container.optJSONObject("albums")?.optJSONArray("results"),
-            MediaItemType.ALBUM
-        )
-        val artists = parseCardsArray(
-            container.optJSONArray("artists") ?: container.optJSONObject("artists")?.optJSONArray("results"),
-            MediaItemType.ARTIST
-        )
-        val playlists = parseCardsArray(
-            container.optJSONArray("playlists") ?: container.optJSONObject("playlists")?.optJSONArray("results"),
-            MediaItemType.PLAYLIST
-        )
+        fun findSectionArray(vararg keys: String): JSONArray? {
+            val scopes = listOfNotNull(container, root.takeIf { it !== container })
+            for (scope in scopes) {
+                for (key in keys) {
+                    when (val raw = scope.opt(key)) {
+                        is JSONArray -> if (raw.length() > 0) return raw
+                        is JSONObject -> {
+                            val nested = raw.optJSONArray("results")
+                                ?: raw.optJSONArray("data")
+                                ?: raw.optJSONArray("items")
+                            if (nested != null && nested.length() > 0) return nested
+                        }
+                    }
+                }
+            }
+            return null
+        }
+
+        val tracks = parseTracksArray(findSectionArray("tracks", "songs", "items"))
+        val rawAlbums = parseCardsArray(findSectionArray("albums", "topAlbums", "album"), MediaItemType.ALBUM)
+        val rawArtists = parseCardsArray(findSectionArray("artists", "topArtists", "artist", "channels"), MediaItemType.ARTIST)
+        val playlists = parseCardsArray(findSectionArray("playlists", "topPlaylists", "playlist"), MediaItemType.PLAYLIST)
+        val (albums, artists) = deriveFallbackCollections(tracks, rawAlbums, rawArtists)
         return SearchResults(tracks = tracks, albums = albums, artists = artists, playlists = playlists)
     }
 

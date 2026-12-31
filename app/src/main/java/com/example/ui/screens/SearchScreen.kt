@@ -119,6 +119,7 @@ fun SearchScreen(
     nativeOnly: Boolean = false,
     onToggleNativeOnly: () -> Unit = {},
     onSetNativeOnly: (Boolean) -> Unit = {},
+    onSearchTabSelected: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSongPalette.current
@@ -127,6 +128,19 @@ fun SearchScreen(
     LaunchedEffect(discoverFocusSignal) {
         if (discoverFocusSignal > 0) {
             selectedFilter = if (selectedGenre.isNullOrBlank()) "Moods" else "All"
+        }
+    }
+
+    LaunchedEffect(selectedFilter, query) {
+        if (query.isNotBlank()) {
+            when {
+                selectedFilter == "Albums" && results.albums.isEmpty() && !isSearching -> {
+                    onSearchTabSelected("Albums")
+                }
+                selectedFilter == "Artists" && results.artists.isEmpty() && !isSearching -> {
+                    onSearchTabSelected("Artists")
+                }
+            }
         }
     }
 
@@ -231,6 +245,8 @@ fun SearchScreen(
                         selectedFilter = label
                         if (label == "All") {
                             onSetNativeOnly(false)
+                        } else if (label == "Albums" || label == "Artists") {
+                            onSearchTabSelected(label)
                         }
                     },
                     label = {
@@ -617,7 +633,13 @@ fun SearchScreen(
                 }
             }
 
-            if (results.albums.isNotEmpty() && (selectedFilter == "All" || selectedFilter == "Albums")) {
+            if (selectedFilter == "Songs" && visibleTracks.isEmpty() && !nativeOnly) {
+                item {
+                    SearchEmptyStateMessage(message = "No songs found for \"$query\"")
+                }
+            }
+
+            if (selectedFilter == "All" && results.albums.isNotEmpty()) {
                 item {
                     SectionCardRow(
                         title = "Albums",
@@ -627,7 +649,7 @@ fun SearchScreen(
                 }
             }
 
-            if (results.artists.isNotEmpty() && (selectedFilter == "All" || selectedFilter == "Artists")) {
+            if (selectedFilter == "All" && results.artists.isNotEmpty()) {
                 item {
                     SectionCardRow(
                         title = "Artists",
@@ -637,7 +659,7 @@ fun SearchScreen(
                 }
             }
 
-            if (results.playlists.isNotEmpty() && selectedFilter == "All") {
+            if (selectedFilter == "All" && results.playlists.isNotEmpty()) {
                 item {
                     SectionCardRow(
                         title = "Playlists",
@@ -646,6 +668,93 @@ fun SearchScreen(
                     )
                 }
             }
+
+            if (selectedFilter == "Albums") {
+                if (results.albums.isEmpty()) {
+                    item {
+                        SearchEmptyStateMessage(message = "No albums found for \"$query\"")
+                    }
+                } else {
+                    item {
+                        Text(
+                            text = "Albums",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MehfilTextPrimary,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                        )
+                    }
+                    val albumRows = results.albums.chunked(2)
+                    items(albumRows.size, key = { "search_album_row_$it" }) { rowIdx ->
+                        CardGridRow(items = albumRows[rowIdx], onCardClick = onCardClick)
+                    }
+                }
+            }
+
+            if (selectedFilter == "Artists") {
+                if (results.artists.isEmpty()) {
+                    item {
+                        SearchEmptyStateMessage(message = "No artists found for \"$query\"")
+                    }
+                } else {
+                    item {
+                        Text(
+                            text = "Artists",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MehfilTextPrimary,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                        )
+                    }
+                    val artistRows = results.artists.chunked(2)
+                    items(artistRows.size, key = { "search_artist_row_$it" }) { rowIdx ->
+                        CardGridRow(items = artistRows[rowIdx], onCardClick = onCardClick)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchEmptyStateMessage(message: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 48.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MehfilTextSecondary
+        )
+    }
+}
+
+@Composable
+private fun CardGridRow(
+    items: List<MediaCardItem>,
+    onCardClick: (MediaCardItem) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items.forEach { item ->
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                NaadaShelfCard(
+                    item = item,
+                    onClick = { onCardClick(item) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        if (items.size == 1) {
+            Spacer(modifier = Modifier.weight(1f))
         }
     }
 }

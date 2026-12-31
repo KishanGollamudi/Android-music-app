@@ -29,6 +29,7 @@ import com.example.data.model.UserSession
 import com.example.data.remote.LrcLibClient
 import com.example.data.remote.LyricsPayload
 import com.example.data.remote.NaadaApiClient
+import com.example.data.remote.NaadaJsonParser
 import com.example.player.OnDeviceStreamResolver
 import com.example.player.StreamMatchValidator
 import com.example.ui.theme.AccentPreset
@@ -39,6 +40,7 @@ import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class NaadaRepository(
     private val api: NaadaApiClient,
@@ -53,6 +55,7 @@ class NaadaRepository(
     )
 
     private val searchMemoryCache = LruCache<String, CachedSearchEntry>(SEARCH_CACHE_MAX_ENTRIES)
+    private val derivedCollectionTracks = ConcurrentHashMap<String, List<Track>>()
 
     val unauthorizedEvents = api.unauthorizedEvents
     val sessionFlow: Flow<UserSession> = sessionStore.sessionFlow
@@ -171,15 +174,46 @@ class NaadaRepository(
     suspend fun searchSilent(query: String): Result<SearchResults> =
         searchWithCache(query.trim())
 
+    suspend fun searchAlbums(query: String): List<MediaCardItem> {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return emptyList()
+        val fromNewPipe = streamResolver?.searchAlbums(trimmed, limit = 12)?.getOrNull().orEmpty()
+        if (fromNewPipe.isNotEmpty()) return fromNewPipe
+
+        val tracks = searchSilent(trimmed).getOrNull()?.tracks.orEmpty()
+        val derived = NaadaJsonParser.deriveFallbackCollections(
+            tracks = tracks,
+            query = trimmed
+        ).first
+        recordDerivedTracks(tracks, derived)
+        return derived
+    }
+
+    suspend fun searchArtists(query: String): List<MediaCardItem> {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return emptyList()
+        val fromNewPipe = streamResolver?.searchArtists(trimmed, limit = 12)?.getOrNull().orEmpty()
+        if (fromNewPipe.isNotEmpty()) return fromNewPipe
+
+        val tracks = searchSilent(trimmed).getOrNull()?.tracks.orEmpty()
+        val derived = NaadaJsonParser.deriveFallbackCollections(
+            tracks = tracks,
+            query = trimmed
+        ).second
+        recordDerivedTracks(tracks, derived)
+        return derived
+    }
+
     private suspend fun searchWithCache(trimmed: String): Result<SearchResults> {
         if (trimmed.isBlank()) return Result.success(SearchResults())
-        val key = trimmed.lowercase()
+        val key = "v2:${trimmed.lowercase()}"
         val now = System.currentTimeMillis()
 
         // 1. Fast in-memory LRU cache.
         searchMemoryCache.get(key)?.let { entry ->
             if (now - entry.cachedAtMs <= SEARCH_CACHE_TTL_MS) {
-                return Result.success(entry.results)
+                val enriched = enrichSearchResults(entry.results, trimmed)
+                return Result.success(enriched)
             } else {
                 searchMemoryCache.remove(key)
             }
@@ -189,31 +223,77 @@ class NaadaRepository(
         runCatching { dao.getSearchCache(key) }.getOrNull()?.let { row ->
             if (now - row.cachedAtMs <= SEARCH_CACHE_TTL_MS) {
                 deserializeSearchResults(row.payloadJson)?.let { cached ->
-                    searchMemoryCache.put(key, CachedSearchEntry(cached, row.cachedAtMs))
-                    return Result.success(cached)
+                    val enriched = enrichSearchResults(cached, trimmed)
+                    searchMemoryCache.put(key, CachedSearchEntry(enriched, row.cachedAtMs))
+                    return Result.success(enriched)
                 }
             }
         }
 
         // 3. Network fetch (anonymous retry handled by NaadaApiClient) with on-device NewPipe fallback.
         val apiResult = api.search(trimmed)
-        val fetched = apiResult.getOrNull()
-        if (fetched != null) {
-            if (!fetched.isEmpty) {
-                cacheSearchResults(key, fetched, now)
+        val fetchedRaw = apiResult.getOrNull()
+        if (fetchedRaw != null) {
+            var enriched = fetchedRaw
+            if (enriched.isEmpty || enriched.albums.isEmpty() || enriched.artists.isEmpty()) {
+                val fallback = streamResolver?.searchAll(trimmed)?.getOrNull()
+                if (fallback != null) {
+                    val mergedTracks = if (enriched.tracks.isNotEmpty()) enriched.tracks else fallback.tracks
+                    val mergedAlbums = if (enriched.albums.isNotEmpty()) enriched.albums else fallback.albums
+                    val mergedArtists = if (enriched.artists.isNotEmpty()) enriched.artists else fallback.artists
+                    val mergedPlaylists = if (enriched.playlists.isNotEmpty()) enriched.playlists else fallback.playlists
+                    enriched = SearchResults(
+                        tracks = mergedTracks,
+                        albums = mergedAlbums,
+                        artists = mergedArtists,
+                        playlists = mergedPlaylists
+                    )
+                }
             }
-            return Result.success(fetched)
+            enriched = enrichSearchResults(enriched, trimmed)
+            if (!enriched.isEmpty) {
+                cacheSearchResults(key, enriched, now)
+            }
+            return Result.success(enriched)
         }
 
         // Backend search failed (e.g., 401/offline/5xx) — fall back cleanly to on-device NewPipe search.
-        val fallbackTracks = streamResolver?.searchTracks(trimmed)?.getOrNull().orEmpty()
-        if (fallbackTracks.isNotEmpty()) {
-            val fallbackResults = SearchResults(tracks = fallbackTracks)
-            cacheSearchResults(key, fallbackResults, now)
-            return Result.success(fallbackResults)
+        val fallbackResults = streamResolver?.searchAll(trimmed)?.getOrNull()
+        if (fallbackResults != null && !fallbackResults.isEmpty) {
+            val enriched = enrichSearchResults(fallbackResults, trimmed)
+            cacheSearchResults(key, enriched, now)
+            return Result.success(enriched)
         }
 
         return apiResult
+    }
+
+    private fun enrichSearchResults(results: SearchResults, query: String): SearchResults {
+        val (albums, artists) = NaadaJsonParser.deriveFallbackCollections(
+            tracks = results.tracks,
+            existingAlbums = results.albums,
+            existingArtists = results.artists,
+            query = query
+        )
+        recordDerivedTracks(results.tracks, albums)
+        recordDerivedTracks(results.tracks, artists)
+        return if (albums === results.albums && artists === results.artists) {
+            results
+        } else {
+            results.copy(albums = albums, artists = artists)
+        }
+    }
+
+    private fun recordDerivedTracks(tracks: List<Track>, cards: List<MediaCardItem>) {
+        if (tracks.isEmpty()) return
+        for (card in cards) {
+            if (card.id.startsWith(NaadaJsonParser.DERIVED_ALBUM_PREFIX) ||
+                card.id.startsWith(NaadaJsonParser.DERIVED_ARTIST_PREFIX)
+            ) {
+                derivedCollectionTracks[card.id] =
+                    NaadaJsonParser.matchTracksForDerivedCollection(tracks, card)
+            }
+        }
     }
 
     private suspend fun cacheSearchResults(key: String, fetched: SearchResults, now: Long) {
@@ -229,8 +309,128 @@ class NaadaRepository(
         }
     }
 
-    suspend fun fetchAlbum(id: String): Result<DetailCollection> = api.fetchAlbum(id)
-    suspend fun fetchPlaylist(id: String): Result<DetailCollection> = api.fetchPlaylist(id)
+    suspend fun fetchAlbum(
+        id: String,
+        fallbackTitle: String = "",
+        fallbackArtworkUrl: String = ""
+    ): Result<DetailCollection> = fetchCollectionWithFallback(
+        id = id,
+        type = MediaItemType.ALBUM,
+        fallbackTitle = fallbackTitle,
+        fallbackArtworkUrl = fallbackArtworkUrl,
+        apiCall = { api.fetchAlbum(id) }
+    )
+
+    suspend fun fetchPlaylist(
+        id: String,
+        fallbackTitle: String = "",
+        fallbackArtworkUrl: String = ""
+    ): Result<DetailCollection> = fetchCollectionWithFallback(
+        id = id,
+        type = MediaItemType.PLAYLIST,
+        fallbackTitle = fallbackTitle,
+        fallbackArtworkUrl = fallbackArtworkUrl,
+        apiCall = { api.fetchPlaylist(id) }
+    )
+
+    private suspend fun fetchCollectionWithFallback(
+        id: String,
+        type: MediaItemType,
+        fallbackTitle: String,
+        fallbackArtworkUrl: String,
+        apiCall: suspend () -> Result<DetailCollection>
+    ): Result<DetailCollection> {
+        val defaultLabel = if (type == MediaItemType.ALBUM) "Album" else "Playlist"
+        val cleanTitle = fallbackTitle.trim().takeUnless {
+            it.isBlank() || it.equals("Collection", ignoreCase = true)
+        }.orEmpty()
+
+        // Fast path: return cached matched tracks for derived fallback albums immediately.
+        derivedCollectionTracks[id]?.takeIf { it.isNotEmpty() }?.let { cachedTracks ->
+            return Result.success(
+                DetailCollection(
+                    id = id,
+                    title = cleanTitle.ifBlank { defaultLabel },
+                    subtitle = "${cachedTracks.size} song${if (cachedTracks.size == 1) "" else "s"}",
+                    artworkUrl = fallbackArtworkUrl.ifBlank {
+                        cachedTracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty()
+                    },
+                    type = type,
+                    tracks = cachedTracks
+                )
+            )
+        }
+
+        // YouTube playlist/album card extracted via NewPipeExtractor.
+        if (id.startsWith(NaadaJsonParser.YOUTUBE_PLAYLIST_PREFIX)) {
+            val url = id.removePrefix(NaadaJsonParser.YOUTUBE_PLAYLIST_PREFIX)
+            val ytTracks = streamResolver?.fetchPlaylistTracks(url)?.getOrNull().orEmpty()
+            if (ytTracks.isNotEmpty()) {
+                return Result.success(
+                    DetailCollection(
+                        id = id,
+                        title = cleanTitle.ifBlank { defaultLabel },
+                        subtitle = defaultLabel,
+                        artworkUrl = fallbackArtworkUrl.ifBlank { ytTracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty() },
+                        type = type,
+                        tracks = ytTracks
+                    )
+                )
+            }
+        }
+
+        val isDerivedOrYt = id.startsWith(NaadaJsonParser.DERIVED_ALBUM_PREFIX) ||
+            id.startsWith(NaadaJsonParser.YOUTUBE_PLAYLIST_PREFIX)
+
+        val apiResult = if (!isDerivedOrYt) apiCall() else Result.failure(IllegalStateException("Derived collection"))
+        val detail = apiResult.getOrNull()
+        if (detail != null && detail.tracks.isNotEmpty()) {
+            return Result.success(
+                detail.copy(
+                    title = detail.title.takeUnless { it.equals("Collection", ignoreCase = true) }
+                        ?: cleanTitle.ifBlank { defaultLabel },
+                    artworkUrl = detail.artworkUrl.ifBlank { fallbackArtworkUrl }
+                )
+            )
+        }
+
+        // Fall back to searching by album/playlist title so derived or offline collections still open cleanly.
+        val searchTitle = detail?.title?.takeUnless { it.isBlank() || it.equals("Collection", ignoreCase = true) }
+            ?: cleanTitle
+        if (searchTitle.isNotBlank()) {
+            val searchTracks = searchSilent(searchTitle).getOrNull()?.tracks.orEmpty()
+            if (searchTracks.isNotEmpty()) {
+                val matched = if (type == MediaItemType.ALBUM) {
+                    searchTracks.filter { it.album.contains(searchTitle, ignoreCase = true) }
+                } else {
+                    emptyList()
+                }
+                val finalTracks = matched.ifEmpty { searchTracks }
+                return Result.success(
+                    DetailCollection(
+                        id = detail?.id?.ifBlank { id } ?: id,
+                        title = searchTitle,
+                        subtitle = detail?.subtitle?.takeIf { it.isNotBlank() } ?: defaultLabel,
+                        artworkUrl = detail?.artworkUrl?.takeIf { it.isNotBlank() }
+                            ?: fallbackArtworkUrl.takeIf { it.isNotBlank() }
+                            ?: finalTracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty(),
+                        type = type,
+                        tracks = finalTracks
+                    )
+                )
+            }
+        }
+
+        if (detail != null) {
+            return Result.success(
+                detail.copy(
+                    title = searchTitle.ifBlank { defaultLabel },
+                    artworkUrl = detail.artworkUrl.ifBlank { fallbackArtworkUrl }
+                )
+            )
+        }
+        return Result.failure(apiResult.exceptionOrNull() ?: IllegalStateException("Unable to load $defaultLabel"))
+    }
 
     suspend fun fetchArtist(
         id: String,
@@ -241,7 +441,29 @@ class NaadaRepository(
             it.isBlank() || StreamMatchValidator.isPlaceholderArtist(it)
         }.orEmpty()
 
-        val apiResult = api.fetchArtist(id, cleanFallbackName, fallbackArtworkUrl)
+        // Fast path: return cached matched tracks for derived fallback artists immediately.
+        derivedCollectionTracks[id]?.takeIf { it.isNotEmpty() }?.let { cachedTracks ->
+            return Result.success(
+                DetailCollection(
+                    id = id,
+                    title = cleanFallbackName.ifBlank { fallbackName.ifBlank { "Artist" } },
+                    subtitle = "Artist",
+                    artworkUrl = fallbackArtworkUrl.ifBlank {
+                        cachedTracks.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl.orEmpty()
+                    },
+                    type = MediaItemType.ARTIST,
+                    tracks = cachedTracks
+                )
+            )
+        }
+
+        val isDerivedOrYt = id.startsWith(NaadaJsonParser.DERIVED_ARTIST_PREFIX) ||
+            id.startsWith(NaadaJsonParser.YOUTUBE_CHANNEL_PREFIX)
+        val apiResult = if (!isDerivedOrYt) {
+            api.fetchArtist(id, cleanFallbackName, fallbackArtworkUrl)
+        } else {
+            Result.failure(IllegalStateException("Derived artist"))
+        }
         val detail = apiResult.getOrNull()
 
         val safeTitle = when {
